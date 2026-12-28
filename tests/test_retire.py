@@ -1,0 +1,176 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Regression tests for safe, resumable worktree retirement."""
+
+import hashlib
+import json
+import sys
+import tempfile
+import unittest
+from dataclasses import asdict, replace
+from pathlib import Path
+from typing import override
+from unittest.mock import patch
+
+from gitfanout import native, retire, worktree
+
+
+class RetirementTests(unittest.TestCase):
+    @override
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory(prefix="gitfanout-retire-")
+        self.addCleanup(temp.cleanup)
+        self.addCleanup(retire.configure)
+        self.root = Path(temp.name).resolve()
+        self.archive = self.root / "out" / "fanout" / "batch" / "retained"
+        (self.root / ".gitignore").write_text("/.worktrees/\n/out/\n", encoding="utf-8")
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "user.email", "fixture@example.org")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "initial")
+        self.head = self.git("rev-parse", "HEAD")
+        worktree.create(self.root, "worker", self.head)
+        self.path = self.root / ".worktrees" / "worker"
+        self.record = retire.snapshot(self.root, self.path)
+
+    def git(self, *args: str) -> str:
+        return worktree._git(self.root, *args).decode().strip()
+
+    def finish(self) -> dict[str, object]:
+        return retire.retire(self.root, self.record, self.head, self.archive)
+
+    def test_resume_legacy_journal_and_preserve_outputs(self) -> None:
+        record = asdict(self.record)
+        del record["log_root"]
+        self.assertEqual(retire.validate_record(record), self.record)
+        digest = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()[:16]
+        destination = self.archive / f"worker-{digest}"
+        (self.path / "out").mkdir()
+        (self.path / "out" / "log").write_bytes(b"result")
+        write = retire._write
+
+        def interrupt(path: Path, receipt: dict[str, object]) -> None:
+            if receipt["phase"] == "removed":
+                raise OSError("interrupted")
+            write(path, receipt)
+
+        with (
+            patch.object(retire, "_write", interrupt),
+            self.assertRaisesRegex(OSError, "interrupted"),
+        ):
+            self.finish()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.git("branch", "--list", "work/worker"), "work/worker")
+        saved = json.loads((destination / "retirement.json").read_bytes())
+        self.assertEqual(saved["phase"], "removing")
+        self.assertEqual(saved["record"], record)
+        result = self.finish()
+        self.assertEqual(result["archive"], str(destination))
+        self.assertEqual((destination / "checkout" / "out" / "log").read_bytes(), b"result")
+        self.assertEqual(self.git("branch", "--list", "work/worker"), "")
+        self.assertEqual(self.finish(), result)
+
+    def test_recreated_branch_with_same_tip_survives_replay(self) -> None:
+        self.finish()
+        self.git("branch", "work/worker", self.head)
+        with self.assertRaisesRegex(retire.RetirementError, "recreated"):
+            self.finish()
+        self.assertEqual(self.git("rev-parse", "refs/heads/work/worker"), self.head)
+
+    def test_recreated_worktree_with_same_tip_survives_replay(self) -> None:
+        self.finish()
+        worktree.create(self.root, "worker", self.head)
+        with self.assertRaisesRegex(retire.RetirementError, "recreated"):
+            self.finish()
+        self.assertTrue(self.path.is_dir())
+
+    def test_guest_configuration_and_host_ownership(self) -> None:
+        with patch.object(retire, "_guest", return_value={}) as guest:
+            host = replace(self.record, owned=False)
+            result = retire.retire(self.root, host, self.head, self.archive)
+            self.assertEqual(result["status"], "retained-host-managed")
+            guest.assert_not_called()
+        calls: list[str] = []
+
+        def retain(record: retire.LaneRecord, batch: str, root: Path) -> dict[str, object]:
+            self.assertEqual(root, self.root)
+            self.assertEqual(record.log_root, "/logs")
+            calls.append(batch)
+            return {"retained": ["proof.log"]}
+
+        retire.configure(guest=retain, log_root=lambda: "/logs")
+        with self.assertRaisesRegex(retire.RetirementError, "identity changed"):
+            self.finish()
+        self.assertFalse(calls)
+        self.record = retire.snapshot(self.root, self.path)
+        self.assertEqual(self.finish()["native"], {"retained": ["proof.log"]})
+        self.assertEqual(len(calls), 1)
+
+    def test_late_output_blocks_removal(self) -> None:
+        write = retire._write
+        output = self.path / "out" / "late"
+
+        def race(path: Path, receipt: dict[str, object]) -> None:
+            write(path, receipt)
+            if receipt["phase"] == "removing":
+                output.parent.mkdir()
+                output.write_bytes(b"changed")
+
+        with (
+            patch.object(retire, "_write", race),
+            self.assertRaisesRegex(retire.RetirementError, "new ignored outputs"),
+        ):
+            self.finish()
+        self.assertEqual(output.read_bytes(), b"changed")
+        saved = Path(str(self.finish()["archive"])) / "checkout" / "out" / "late"
+        self.assertEqual(saved.read_bytes(), b"changed")
+
+    def test_unfinished_git_operation_prevents_retention(self) -> None:
+        (Path(self.record.admin) / "sequencer").mkdir()
+        with self.assertRaisesRegex(retire.RetirementError, "unfinished Git operation"):
+            self.finish()
+        self.assertTrue(self.path.exists())
+
+    def test_dirty_and_locked_workers_remain(self) -> None:
+        self.git("worktree", "lock", str(self.path))
+        with self.assertRaisesRegex(retire.RetirementError, "locked"):
+            self.finish()
+        self.git("worktree", "unlock", str(self.path))
+        (self.path / "new").write_bytes(b"pending")
+        with self.assertRaisesRegex(retire.RetirementError, "dirty"):
+            self.finish()
+        self.assertTrue(self.path.exists())
+
+
+@unittest.skipIf(sys.platform == "win32", "native locks require POSIX")
+class NativeTests(unittest.TestCase):
+    def test_active_late_and_hard_linked_locks(self) -> None:
+        if sys.platform == "win32":
+            self.skipTest("native locks require POSIX")
+        import fcntl
+
+        with tempfile.TemporaryDirectory(prefix="gitfanout-native-") as folder:
+            root = Path(folder).resolve()
+            lane = root / "lane"
+            lane.mkdir()
+            lock = lane / "worker.lock"
+            lock.touch()
+            alias = lane / "alias.lock"
+            alias.hardlink_to(lock)
+            destination = root / "archive"
+            targets = [(lane, destination)]
+
+            def locks() -> set[Path]:
+                return {lane, lock, alias}
+
+            with alias.open("rb") as stream:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaisesRegex(retire.RetirementError, "lock is active"):
+                    native.move_locked(targets, locks)
+            late = iter((locks(), locks() | {lane / "late.lock"}))
+            with self.assertRaisesRegex(retire.RetirementError, "locks changed"):
+                native.move_locked(targets, lambda: next(late))
+            self.assertTrue(lane.exists())
+            native.move_locked(targets, locks)
+            self.assertTrue((destination / alias.name).samefile(destination / lock.name))
