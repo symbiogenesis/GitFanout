@@ -46,7 +46,7 @@ def _git(root: Path, *args: str) -> str:
 
 def _dirty_git_op(root: Path) -> str | None:
     admin = Path(_git(root, "rev-parse", "--absolute-git-dir"))
-    for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"):
+    for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"):
         if (admin / name).exists():
             return name
     return None
@@ -129,7 +129,7 @@ def _checkout(root: Path, state: Batch) -> None:
     top = _git(root, "rev-parse", "--show-toplevel")
     if top != root.as_posix() and Path(top).resolve() != root:
         raise ValueError("integration root is no longer a checkout")
-    if _git(root, "symbolic-ref", "--short", "HEAD") != state["branch"]:
+    if _git(root, "symbolic-ref", "HEAD") != "refs/heads/main":
         raise ValueError("integration branch changed since batch initialization")
     _git(root, "merge-base", "--is-ancestor", state["base"], "HEAD")
 
@@ -223,7 +223,7 @@ class Manager[B: Batch]:
         return state
 
     def initialize(self, root: Path, args: argparse.Namespace, *, allow_dirty: bool = False) -> B:
-        if _git(root, "symbolic-ref", "--short", "HEAD") != "main":
+        if _git(root, "symbolic-ref", "HEAD") != "refs/heads/main":
             raise ValueError(
                 "initialize completion on main; select the worktree as a worker to merge and retire"
             )
@@ -252,7 +252,7 @@ class Manager[B: Batch]:
             "batch": args.batch,
             "root": str(root),
             "base": _git(root, "rev-parse", "HEAD"),
-            "branch": _git(root, "symbolic-ref", "--short", "HEAD"),
+            "branch": "main",
             "deferred": list(args.defer),
             "lanes": lanes,
             "retired": {},
@@ -320,7 +320,11 @@ class Manager[B: Batch]:
         if paths:
             for relative in normalized:
                 print(_git(root, "--literal-pathspecs", "diff", "--", relative), flush=True)
-            _git(root, "--literal-pathspecs", "add", "--", *normalized)
+            # Already staged deletions are absent from both the index and working tree.
+            refresh = [name for name in normalized if (root / name).exists()
+                       or _git(root, "--literal-pathspecs", "ls-files", "--", name)]
+            if refresh:
+                _git(root, "--literal-pathspecs", "add", "--", *refresh)
             if _git(root, "diff", "--cached", "--name-only"):
                 staged = set(worktree._git(root, "diff", "--cached", "--name-only", "-z",
                                            "--no-renames").decode().split("\0")) - {""}
@@ -334,7 +338,8 @@ class Manager[B: Batch]:
                 raise ValueError(f"{err}\nInspect diffs and commit explicitly by path before rerunning fanout finish.") from err
 
     def settle(self, root: Path, state: B, path: Path, args: argparse.Namespace) -> str:
-        del path
+        if path != root / "out" / "fanout" / state["batch"] / "state.json":
+            raise FanoutError("unexpected batch path")
         head = _git(root, "rev-parse", "HEAD")
         if (state["status"] == "retiring" and not args.path and not args.message
                 and state.get("revision") == state.get("validated_revision") == head):

@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise the standalone entry point against real local Git metadata."""
+
+import json
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
+
+from gitfanout import retire, worktree
+from gitfanout.__main__ import main
+from gitfanout.atomic import read_json
+from gitfanout.manager import Batch, Manager, _exclusive
+
+
+class Integration(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="gitfanout batch ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "GitFanout Test")
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.commit(self.root, ".gitignore", "/.worktrees/\n/out/\n")
+        self.lane = self.root / ".worktrees" / "one"
+        self.batch = self.root / "out" / "fanout" / "demo" / "state.json"
+        self.invoke("worktree", "create", "one", "--base", "HEAD", "--json")
+        self.commit(self.lane, "worker", "from branch")
+
+    def git(self, *args: str) -> str:
+        return worktree._git(self.root, *args).decode().strip()
+
+    @staticmethod
+    def commit(root: Path, name: str, content: str) -> None:
+        (root / name).write_text(content, encoding="utf-8")
+        worktree._git(root, "add", "--", name)
+        worktree._git(root, "commit", "-qm", f"write {name}")
+
+    def invoke(self, *args: str, expected: int = 0) -> str:
+        log = StringIO()
+        with (redirect_stdout(log), redirect_stderr(log),
+              patch.object(worktree, "find_root", return_value=self.root)):
+            code = main(list(args))
+        self.assertEqual(code, expected, log.getvalue())
+        return log.getvalue()
+
+    def test_validation_failure_resume_and_read_only_status(self) -> None:
+        check = ["--check", sys.executable, "-c",
+                 "from pathlib import Path; raise SystemExit(not Path('out/allow').exists())"]
+        self.invoke("complete", "demo", "--worktree", str(self.lane), *check, expected=1)
+        self.assertTrue(self.lane.exists())
+        self.assertEqual(read_json(self.batch)["status"], "integrated")
+        self.assertIn("original --check", self.invoke("finish", "demo", expected=1))
+        (self.root / "out" / "allow").touch()
+        self.invoke("finish", "demo", *check)
+        self.assertFalse(self.lane.exists())
+        self.assertEqual(self.git("branch", "--list", "work/one"), "")
+        state = read_json(self.batch)
+        self.assertEqual(state["changed_paths"], ["worker"])
+        self.assertEqual(state["validated_revision"], self.git("rev-parse", "HEAD"))
+        original = self.batch.read_bytes()
+        with _exclusive(self.root):
+            self.invoke("status", "demo")
+            self.assertIn("another fanout", self.invoke("finish", "demo", expected=1))
+        self.invoke("finish", "demo")
+        self.assertEqual(original, self.batch.read_bytes())
+
+    def test_conflict_resume_and_host_retention(self) -> None:
+        self.commit(self.root, "worker", "from main")
+        self.invoke("complete", "demo", "--host-worktree", str(self.lane), expected=1)
+        self.assertIn("AA worker", self.git("status", "--short"))
+        self.invoke("finish", "demo", expected=1)
+        self.commit(self.root, "worker", "resolved")
+        self.invoke("finish", "demo")
+        self.assertTrue(self.lane.exists())
+        self.assertEqual(self.git("rev-parse", "HEAD^2"), self.git("rev-parse", "work/one"))
+
+    def test_changed_handoff_and_policy_mismatch(self) -> None:
+        self.invoke("init", "demo", "--worktree", str(self.lane))
+        self.commit(self.lane, "new", "new work")
+        self.assertIn("handoff changed", self.invoke("finish", "demo", expected=1))
+        state = read_json(self.batch)
+        state["policy"] = "another-client"
+        self.batch.write_text(json.dumps(state), encoding="utf-8")
+        self.assertIn("different validation policy", self.invoke("finish", "demo", expected=1))
+        self.assertTrue(self.lane.exists())
+
+    def test_staging_scope_and_deletion(self) -> None:
+        manager = Manager[Batch]()
+        (self.root / "allowed").touch()
+        (self.root / "other").touch()
+        with (patch.object(manager, "repair", side_effect=lambda root: self.git("add", "other")),
+              self.assertRaisesRegex(ValueError, "unexpected staged"),
+              redirect_stdout(StringIO())):
+            manager._prepare(self.root, ["allowed"], "only allowed")
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "write .gitignore")
+        self.git("commit", "-qm", "keep both")
+        (self.root / "allowed").unlink()
+        self.invoke("complete", "demo", "--path", "allowed", "--message", "delete only allowed")
+        self.assertEqual(self.git("diff", "--name-only", "HEAD^", "HEAD"), "allowed")
+
+    def test_interrupted_retirement_reuses_validation(self) -> None:
+        check = ["--check", sys.executable, "-c",
+                 "from pathlib import Path; Path('out/once').touch(exist_ok=False)"]
+        with patch.object(retire, "retire", side_effect=OSError("interrupted")):
+            self.invoke("complete", "demo", "--worktree", str(self.lane), *check, expected=1)
+        self.assertEqual(read_json(self.batch)["status"], "retiring")
+        self.invoke("finish", "demo", *check)
+        self.assertFalse(self.lane.exists())
+
+    def test_duplicate_journal_keys_fail_closed(self) -> None:
+        self.invoke("init", "demo", "--worktree", str(self.lane))
+        journal = self.batch.read_text(encoding="utf-8")
+        self.batch.write_text('{"version": 1,' + journal[1:], encoding="utf-8")
+        self.assertIn("duplicate JSON key", self.invoke("finish", "demo", expected=1))
+        self.assertTrue(self.lane.exists())
+
+    def test_dirty_validation_blocks_retirement(self) -> None:
+        self.invoke("complete", "demo", "--worktree", str(self.lane), "--check", sys.executable,
+                    "-c", "from pathlib import Path; Path('write').touch()", expected=1)
+        self.assertTrue(self.lane.exists())
+        self.assertNotIn("validated_revision", read_json(self.batch))
