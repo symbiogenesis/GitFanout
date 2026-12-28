@@ -1,0 +1,153 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Real Git regressions for standalone provisioning, placement and handoff identity."""
+
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from contextlib import chdir, redirect_stdout
+from pathlib import Path, PureWindowsPath
+from typing import override
+from unittest.mock import patch
+
+from gitfanout import worktree
+
+
+class WorktreeTests(unittest.TestCase):
+    @override
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory(prefix="gitfanout test ")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.git("init", "-q", "-b", "main")
+        (self.root / ".gitignore").write_text("/.worktrees/\n", encoding="utf-8")
+        self.git("add", "--", ".gitignore")
+        self.git("commit", "-qm", "base")
+        self.base = self.git("rev-parse", "HEAD")
+
+    def git(self, *args: str, repo: Path | None = None) -> str:
+        result = subprocess.run(
+            [
+                "git", "-C", str(repo or self.root),
+                "-c", "user.name=GitFanout test", "-c", "user.email=gitfanout@example.invalid",
+                "-c", "commit.gpgsign=false", *args,
+            ],
+            capture_output=True,
+            check=True,
+            timeout=60,
+        )
+        return result.stdout.decode().strip()
+
+    def test_create_many_and_discover_from_linked_directory(self) -> None:
+        output = io.StringIO()
+        with chdir(self.root), redirect_stdout(output):
+            self.assertEqual(worktree.main(["create", "one", "two", "--base", "HEAD", "--json"]), 0)
+        first, second = json.loads(output.getvalue())
+        self.assertEqual([first["lane"], second["lane"]], ["one", "two"])
+        path = self.root / ".worktrees" / "one"
+        self.assertEqual(first["lane_root"], str(path))
+        forward = (path / ".git").read_text(encoding="utf-8").removeprefix("gitdir: ").strip()
+        admin = (path / forward).resolve()
+        backward = (admin / "gitdir").read_text(encoding="utf-8").strip()
+        for value in (forward, backward):
+            self.assertFalse(Path(value).is_absolute() or PureWindowsPath(value).is_absolute())
+        self.assertEqual((admin / backward).resolve(), path / ".git")
+        self.assertEqual(worktree.verify(self.root, path, self.base, exact=True), first)
+        self.git("commit", "--allow-empty", "-qm", "next", repo=path)
+        head = self.git("rev-parse", "HEAD", repo=path)
+        nested = path / "subdirectory"
+        nested.mkdir()
+        output = io.StringIO()
+        with chdir(nested), redirect_stdout(output):
+            self.assertEqual(worktree.main(["create", "third", "--base", "HEAD", "--json"]), 0)
+        created = json.loads(output.getvalue())
+        self.assertEqual(created["base"], head)
+        self.assertEqual(created["path"], str(path.parent / "third"))
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_batch_preflights_branch_prefix_and_case_collisions(self) -> None:
+        self.git("branch", "work/two/feature")
+        self.git("branch", "work/Capital")
+        for lane, reason in (("two", "namespace conflict"), ("capital", "already exists")):
+            with self.subTest(lane=lane), self.assertRaisesRegex(worktree.WorktreeError, reason):
+                worktree.create_many(self.root, ["one", lane], self.base)
+        self.assertFalse((self.root / ".worktrees").exists())
+        self.assertEqual(self.git("branch", "--list", "work/one"), "")
+
+    def test_reserved_names_and_unsafe_revisions(self) -> None:
+        for name in ("con", "aux", "lpt1", "../escape", "-opt", "CAPS", "a" * 81):
+            self.assertFalse(worktree.portable_name(name))
+        for branch in ("work/NUL.txt", "work/COM¹", "work/conout$/a"):
+            with self.subTest(branch=branch), self.assertRaisesRegex(
+                worktree.WorktreeError, "Windows-reserved",
+            ):
+                worktree.create(self.root, "valid", "HEAD", branch=branch)
+        with self.assertRaisesRegex(worktree.WorktreeError, "--base"):
+            worktree.create(self.root, "valid", "--all")
+        self.assertFalse((self.root / ".worktrees").exists())
+
+    def test_ignore_must_be_local_and_cannot_hide_tracked_files(self) -> None:
+        rules = self.root / ".gitignore"
+        rules.write_text("", encoding="utf-8")
+        (self.root / ".git" / "info" / "exclude").write_text("/.worktrees/\n", encoding="utf-8")
+        with self.assertRaisesRegex(worktree.WorktreeError, ".gitignore"):
+            worktree.create(self.root, "blocked", self.base)
+        rules.write_text("/.worktrees/\n", encoding="utf-8")
+        blob = self.git("rev-parse", "HEAD:.gitignore")
+        self.git("update-index", "--add", "--cacheinfo", f"100644,{blob},.worktrees/blocked/file")
+        with self.assertRaisesRegex(worktree.WorktreeError, "tracks entries"):
+            worktree.create(self.root, "blocked", self.base)
+        self.assertFalse((self.root / ".worktrees").exists())
+
+    def test_tag_ambiguity_and_stale_handoff(self) -> None:
+        worktree.create(self.root, "one", self.base)
+        path = self.root / ".worktrees" / "one"
+        self.git("tag", "work/one")
+        records = worktree.registered(self.root)
+        worktree.verify(self.root, path, self.base, branch="work/one", records=records)
+        self.git("commit", "--allow-empty", "-qm", "next", repo=path)
+        with self.assertRaisesRegex(worktree.WorktreeError, "changed during verification"):
+            worktree.verify(self.root, path, self.base, records=records)
+        with self.assertRaisesRegex(worktree.WorktreeError, "expected exact base"):
+            worktree.verify(self.root, path, self.base, exact=True)
+        self.assertFalse(worktree.verify(self.root, path, self.base)["exact_base"])
+
+    def test_ancestor_cannot_be_faked_by_local_replacements(self) -> None:
+        worktree.create(self.root, "one", self.base)
+        path = self.root / ".worktrees" / "one"
+        self.git("commit", "--allow-empty", "-qm", "main")
+        later = self.git("rev-parse", "HEAD")
+        self.git("commit", "--allow-empty", "-qm", "worker", repo=path)
+        worker = self.git("rev-parse", "HEAD", repo=path)
+        self.git("replace", "--graft", worker, later)
+        self.git("merge-base", "--is-ancestor", later, worker)
+        with self.assertRaisesRegex(worktree.WorktreeError, "merge-base"):
+            worktree.verify(self.root, path, later)
+
+    def test_detached_checkout_remains_valid_and_inherited_git_paths_are_ignored(self) -> None:
+        child = self.root / "host checkout"
+        (self.root / ".gitignore").write_text("/host checkout/\n", encoding="utf-8")
+        self.git("worktree", "add", "--detach", str(child), self.base)
+        with patch.dict(os.environ, GIT_DIR=str(self.root / ".git"), GIT_WORK_TREE=str(self.root)):
+            result = worktree.verify(self.root, child, self.base, exact=True)
+        self.assertIsNone(result["branch"])
+        with self.assertRaisesRegex(worktree.WorktreeError, "expected branch"):
+            worktree.verify(self.root, child, self.base, branch="main")
+
+    def test_project_hooks_and_explicit_repository(self) -> None:
+        self.addCleanup(worktree.configure)
+        worktree.configure(
+            find_root=lambda: self.root,
+            lane_fields=lambda path: (path.name, f"/guest/{path.name}"),
+            git_env=lambda _root: {},
+            git_executable=lambda: "git",
+        )
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(worktree.main(["create", "one", "--base", "HEAD", "--json"]), 0)
+        self.assertEqual(json.loads(output.getvalue())["lane_root"], "/guest/one")
+        with patch.object(worktree, "find_root") as discover, redirect_stdout(io.StringIO()):
+            self.assertEqual(worktree.main(["list", "--repo", str(self.root)]), 0)
+            discover.assert_not_called()
