@@ -63,11 +63,12 @@ Use an absolute path for each worker. Use `--host-worktree` for a checkout
 whose owner will keep it and its branch. A locked checkout can participate
 as a host worker. A lock blocks handoff for removal with `--worktree`.
 
-Without `--check`, completion
-verifies the Git state only. `--check` consumes all remaining arguments
-and runs the supplied program directly in the integration checkout. Only
-run checks, hooks and merges in repositories you trust. Keep secrets out
-of the command line and journal.
+Without `--check`, completion verifies the Git state only. `--check` consumes
+all remaining arguments and runs the supplied program directly in the
+integration checkout. GitFanout clears inherited checkout overrides such as
+`GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` for the check. Only run checks,
+hooks and merges in repositories you trust. Keep secrets out of the command
+line and journal.
 
 ## Recovering a batch
 

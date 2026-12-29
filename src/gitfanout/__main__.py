@@ -47,7 +47,9 @@ class Local(Manager[LocalBatch]):
     def validate(self, root: Path, state: LocalBatch) -> None:
         if self.check:
             # The command always comes from this invocation, never the persisted journal.
-            subprocess.run(self.check, cwd=root, check=True)  # noqa: S603 - explicit caller argv
+            subprocess.run(  # noqa: S603 - explicit caller argv
+                self.check, cwd=root, env=worktree._checkout_env(root), check=True
+            )
         else:
             print("No project check requested. Verifying Git state only.")
 

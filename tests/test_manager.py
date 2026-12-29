@@ -2,6 +2,7 @@
 """Exercise the standalone entry point against real local Git metadata."""
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -99,6 +100,27 @@ class Integration(unittest.TestCase):
         self.invoke("finish", "demo")
         self.assertTrue(self.lane.exists())
         self.assertEqual(self.git("rev-parse", "HEAD^2"), self.git("rev-parse", "work/one"))
+
+    def test_check_uses_integration_checkout_even_with_inherited_git_paths(self) -> None:
+        script = (
+            "import os, subprocess, sys\n"
+            "from pathlib import Path\n"
+            "top = subprocess.check_output([sys.argv[1], 'rev-parse', '--show-toplevel'])\n"
+            "if Path(os.fsdecode(top).strip()).resolve() != Path.cwd(): raise SystemExit(1)\n"
+            "if 'GIT_INDEX_FILE' in os.environ or os.getenv('PROJECT_FLAG') != 'ok': "
+            "raise SystemExit(2)"
+        )
+        with patch.dict(
+            os.environ,
+            GIT_DIR=str(self.lane / ".git"),
+            GIT_WORK_TREE=str(self.lane),
+            GIT_INDEX_FILE=str(self.lane / "other-index"),
+            PROJECT_FLAG="ok",
+        ):
+            self.invoke(
+                "complete", "demo", "--check", sys.executable, "-c", script, worktree._executable()
+            )
+            self.assertEqual(os.environ["GIT_WORK_TREE"], str(self.lane))
 
     def test_changed_handoff_and_policy_mismatch(self) -> None:
         self.invoke("init", "demo", "--worktree", str(self.lane))

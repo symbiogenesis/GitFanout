@@ -22,6 +22,8 @@ _GIT_OVERRIDES = frozenset(
     {
         "GIT_DIR",
         "GIT_WORK_TREE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_PREFIX",
         "GIT_COMMON_DIR",
         "GIT_INDEX_FILE",
         "GIT_NAMESPACE",
@@ -162,6 +164,13 @@ def find_root() -> Path:
     return _hooks.discover()
 
 
+def _checkout_env(root: Path) -> dict[str, str]:
+    """Keep Git and project checks in this checkout, even when called from a Git hook."""
+    env = {key: value for key, value in os.environ.items() if key not in _GIT_OVERRIDES}
+    env.update(_hooks.git_env(root))
+    return env
+
+
 def _git(
     root: Path,
     *args: str,
@@ -173,14 +182,11 @@ def _git(
             "unset VOS_GIT_DIR before using worktree commands; each checkout "
             "must resolve its own Git administrative directory"
         )
-    # Never inherit a caller's alternate checkout, history or path matching rules.
-    child_env = {key: value for key, value in os.environ.items() if key not in _GIT_OVERRIDES}
     done = subprocess.run(  # noqa: S603 - trusted Git executable, separate argv, no shell
         [_hooks.git_executable(), "-C", str(root), *args],
         capture_output=True,
         env={
-            **child_env,
-            **_hooks.git_env(root),
+            **_checkout_env(root),
             "GIT_NO_LAZY_FETCH": "1",
             "GIT_NO_REPLACE_OBJECTS": "1",
         },
