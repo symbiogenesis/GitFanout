@@ -181,6 +181,15 @@ class RetirementTests(unittest.TestCase):
             self.finish()
         self.assertTrue(self.path.exists())
 
+    def test_ancestry_is_checked_once_per_removal_stage(self) -> None:
+        self.git("commit", "-qm", "advance", "--allow-empty")
+        self.head = self.git("rev-parse", "HEAD")
+        with patch.object(retire, "_git", wraps=retire._git) as git:
+            self.assertEqual(self.finish()["status"], "retired")
+        ancestry = [call.args[3:] for call in git.call_args_list if call.args[1] == "merge-base"]
+        # Before retention, after retention and before deleting the branch.
+        self.assertEqual(ancestry, [(self.record.head, self.head)] * 3)
+
     def test_dirty_and_locked_workers_remain(self) -> None:
         self.git("worktree", "lock", str(self.path))
         with self.assertRaisesRegex(retire.RetirementError, "locked"):
@@ -193,6 +202,29 @@ class RetirementTests(unittest.TestCase):
 
 
 class HostRetentionTests(unittest.TestCase):
+    def test_guest_lock_selectors_still_receive_tree_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            lock = root / "build" / "worker.lock"
+            lock.parent.mkdir()
+            lock.touch()
+            self.assertEqual(retire._tree_safe(root), [lock.parent, lock])
+            self.assertEqual(retire._tree_safe(root, collect=False), [])
+
+    def test_nested_repository_markers_block_checkout_removal(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            (root / ".git").touch()
+            marker = root / "nested" / ".git"
+            marker.parent.mkdir()
+            marker.touch()
+            with self.assertRaisesRegex(retire.RetirementError, "nested checkout"):
+                retire._tree_safe(root, checkout=True, collect=False)
+            marker.unlink()
+            marker.mkdir()
+            with self.assertRaisesRegex(retire.RetirementError, "nested repository"):
+                retire._tree_safe(root, checkout=True, collect=False)
+
     def test_replaced_output_stays_in_checkout(self) -> None:
         with tempfile.TemporaryDirectory(prefix="gitfanout-retain-") as folder:
             root = Path(folder).resolve()
