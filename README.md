@@ -124,12 +124,24 @@ Preserve [LICENSE](LICENSE) and [NOTICE](NOTICE) when redistributing.
 ## Development
 
 The Python package lives in `src/gitfanout/`. From the repository root,
-install it in editable mode in a virtual environment and run the tests.
+use [uv](https://docs.astral.sh/uv/) to install the editable package and the
+development tools pinned in `uv.lock`. Run the checks against the package,
+export script and tests.
 
 ```console
-python -m pip install -e .
-python -B -m unittest discover -s tests -v
+uv sync --locked
+uv run --locked ruff format --check
+uv run --locked ruff check
+uv run --locked ty check --python-platform win32
+uv run --locked ty check --python-platform linux
+uv run --locked python -B -W error -m unittest discover -s tests -v
 ```
+
+The project enables every ty rule as an error, with strict equality and
+generic narrowing. Check each platform separately so ty evaluates both
+implementations of file locking. Ruff checks type annotations, Python 3.15
+idioms, error handling and subprocess usage. Run `uv run --locked ruff format`
+to apply formatting.
 
 To run the tests or `python -m gitfanout` without installing, set
 `PYTHONPATH` to the absolute path of this checkout's `src/` directory.
