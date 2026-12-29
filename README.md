@@ -5,6 +5,8 @@ commits back to local `main`. It records exactly which commits to merge,
 runs an optional project check, and retires only the checkouts and branches
 you gave it permission to remove. It never pushes or dispatches CI.
 
+For changes to GitFanout itself, follow the [local workflow](#working-on-gitfanout).
+
 ## Quick start
 
 Use Python 3.15 or newer and Git 2.48 or newer on every system that opens
@@ -122,6 +124,34 @@ manual action.
 See the [comparison with other worktree tools](docs/worktree-tools.md) for
 the design choices and recommendations on merge previews, caching and cleanup.
 
+## Working on GitFanout
+
+Run this checkout's own package from the repository root. The lock supplies
+the development tools. GitFanout itself comes from `src/` in this checkout.
+For example, create two lanes at the same committed base in one command.
+
+```console
+uv run --locked python -m gitfanout worktree list --json
+uv run --locked python -m gitfanout worktree create parser docs --base HEAD --json
+```
+
+Give each worker a distinct set of files and its path and base from the JSON.
+Run focused checks from each worker's own root. When all workers have committed
+and stopped, one integrator runs the following from clean local `main`. Replace
+the paths with the absolute paths returned above and choose a fresh batch name.
+
+```console
+uv run --locked python -m gitfanout complete change-42 --worktree "<parser-path>" --worktree "<docs-path>" --check uv run --locked --isolated python -B -W error -m unittest discover -s tests
+uv run --locked python -m gitfanout status change-42 --json
+uv run --locked python -m gitfanout worktree list --json
+```
+
+The check starts a fresh interpreter on the merged code. Run the remaining
+[development checks](#development) on that revision. If completion stops,
+follow [batch recovery](#recovering-a-batch) and repeat the exact `--check`
+arguments with `finish`. Coordinate with other integrators before editing
+`main` or resuming a batch. Leave their worktrees and branches in place.
+
 ## Project integrations
 
 Subclass [Manager](src/gitfanout/manager.py) to supply project-specific options,
@@ -132,21 +162,32 @@ external build directories and guest retention. Use one configuration per
 process. [Native retention](src/gitfanout/native.py) takes nonblocking locks and
 checks their identities again before moving guest outputs.
 
+[CheriAsm](https://github.com/symbiogenesis/CheriAsm) and MarkGuard use a
+`fanout` development group with a full Git commit in `pyproject.toml` and
+`uv.lock`. From either checkout, run
+`uv run --locked --python 3.15 --group fanout gitfanout worktree list --json`.
+The group leaves the project's runtime dependencies and Python minimum unchanged.
+
 [FreeHold](https://github.com/symbiogenesis/FreeHold) and
-[HoldFast](https://github.com/symbiogenesis/HoldFast) use pinned Python
-source snapshots for offline bootstrap. To export a reviewed commit into an
-existing tools directory, use the following commands from this checkout.
+[HoldFast](https://github.com/symbiogenesis/HoldFast) load GitFanout before
+or outside their package environments. They track only a dependency manifest
+and their integration code. To refresh the manifest, run both commands from
+a trusted GitFanout checkout with a full reviewed commit ID.
 
 ```console
-python scripts/sync.py <tools-directory> --revision <full-commit-id>
-python scripts/sync.py <tools-directory> --revision <full-commit-id> --check
+python scripts/sync.py <tools-directory> --revision <full-commit-id> --pin-only
+python scripts/sync.py <tools-directory> --revision <full-commit-id> --pin-only --check
 ```
 
-The script works without an installation and accepts commits from before
-the move to `src/gitfanout/`. In the consumer's tools directory, commit
-`gitfanout/` and `gitfanout-pin.json` together. The offline
-`gitfanout.pin.verify` checks file membership and hashes. Use `--check`
-with a trusted local clone to compare the snapshot to the selected Git blobs.
+Review and commit `gitfanout-pin.json` in the consumer. Its loader reads
+the pinned commit from a sibling checkout, a clone selected by
+`GITFANOUT_REPO`, or GitHub. Run `python tools/run.py worktree list` to
+populate the ignored cache. Set `GITFANOUT_OFFLINE=1` to disable fetching.
+The loader verifies module names and SHA-256 digests before import.
+
+For older consumers that still distribute a snapshot, omitting `--pin-only`
+exports the Python modules alongside the manifest. Use `--check` in the same
+mode to compare against the selected Git blobs without writing files.
 Preserve [LICENSE](LICENSE) and [NOTICE](NOTICE) when redistributing.
 
 ## Development
