@@ -12,41 +12,15 @@ if __name__ == "__main__":
     # Use this checkout's helpers even without an installed package.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from gitfanout import worktree
+from gitfanout import bootstrap
 from gitfanout.atomic import read_json, write_bytes, write_json
-from gitfanout.pin import REPOSITORY, is_module, verify
+from gitfanout.pin import REPOSITORY, verify
 
 ROOT: Final = Path(__file__).resolve().parents[1]
 
 
-def git(*args: str) -> bytes:
-    return worktree._git(ROOT, *args)
-
-
 def _blobs(revision: str) -> dict[str, bytes]:
-    # A 40-digit prefix in a SHA-256 repository and a tag pointing to a commit
-    # both resolve to a different object ID. Only an exact commit is a pin.
-    if not worktree.is_commit_id(revision) or worktree._commit(ROOT, revision) != revision:
-        raise ValueError("supply a full commit ID")
-    # A pinned commit can predate the move to src/.
-    paths = git("ls-tree", "-z", "--name-only", revision, "--", "src/gitfanout", "gitfanout")
-    if paths not in {b"src/gitfanout\0", b"gitfanout\0"}:
-        raise ValueError("expected one GitFanout package in the selected commit")
-    tree = f"{revision}:{paths[:-1].decode('ascii')}"
-    entries = git("ls-tree", "-z", "--format=%(objectmode) %(path)", tree)
-    blobs: dict[str, bytes] = {}
-    for entry in entries.removesuffix(b"\0").decode().split("\0"):
-        mode, _, name = entry.partition(" ")
-        if mode not in {"100644", "100755"}:
-            raise ValueError(f"expected a regular file in the package: {name}")
-        if name == "py.typed":
-            continue  # Packaging metadata is not part of the offline source pin.
-        if not is_module(name) or name in blobs:
-            raise ValueError(f"unexpected package entry: {name}")
-        blobs[name] = git("cat-file", "blob", f"{tree}/{name}")
-    if "__init__.py" not in blobs:
-        raise ValueError("missing GitFanout package initializer")
-    return blobs
+    return bootstrap.blobs(ROOT, revision)
 
 
 def sync(tools: Path, revision: str, *, check: bool = False, pin_only: bool = False) -> None:
