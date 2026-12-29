@@ -37,6 +37,39 @@ class BootstrapTests(unittest.TestCase):
             {"repository": bootstrap.REPOSITORY, "revision": self.revision, "files": self.files},
         )
 
+    def test_git_version_checked_once_per_executable(self) -> None:
+        versions = (b"2.56", b"2.56.0", b"2.56.1.windows.2", b"2.100.0 (Apple Git-123)", b"3.0.0")
+        with patch("subprocess.run") as run:
+            for index, version in enumerate(versions):
+                executable = str(self.root / str(index) / "git")
+                run.return_value.stdout = b"git version " + version + b"\n"
+                bootstrap.require_git(executable)
+                bootstrap.require_git(executable)
+                self.assertEqual(run.call_count, index + 1)
+                self.assertEqual(run.call_args.args[0], [executable, "--version"])
+
+    def test_unsupported_or_unreadable_git_stops_before_repository_access(self) -> None:
+        executable = str(self.root / "git")
+        with patch("shutil.which", return_value=executable), patch("subprocess.run") as run:
+            invalid = (
+                b"git version 2.55.99",
+                b"git version 2.56.0.rc1",
+                b"git version 2.56x",
+                b"unknown",
+                b"",
+            )
+            for version in invalid:
+                run.return_value.stdout = version
+                with self.assertRaisesRegex(ValueError, r"Git 2\.56") as failure:
+                    bootstrap.blobs(self.root, self.revision)
+                self.assertIn(repr(version.decode()), str(failure.exception))
+            run.side_effect = OSError("inaccessible Git")
+            with self.assertRaisesRegex(ValueError, r"Git 2\.56.*inaccessible Git"):
+                bootstrap.blobs(self.root, self.revision)
+            self.assertEqual(run.call_count, len(invalid) + 1)
+            for call in run.call_args_list:
+                self.assertEqual(call.args[0], [executable, "--version"])
+
     def test_standalone_loader_uses_only_committed_bytes(self) -> None:
         repo = self.root / "source"
         repo.mkdir()

@@ -12,6 +12,7 @@ import ntpath
 import os
 import re
 import sys
+from functools import cache
 from pathlib import Path
 from typing import Final, cast
 lazy import shutil
@@ -99,10 +100,37 @@ def verify(root: Path) -> None:
     _verify(root.resolve() / "out" / "gitfanout" / revision, files)
 
 
+@cache
+def require_git(executable: str) -> None:
+    """Check each resolved executable once, without probing Git on cache-only imports."""
+    requirement = "Git 2.56 or newer is required"
+    try:
+        result = subprocess.run(  # noqa: S603 - resolved Git executable, fixed arguments
+            [executable, "--version"],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            check=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"{requirement}, could not check {executable}: {exc}") from exc
+    version = result.stdout.decode("ascii", errors="replace").strip()
+    match = re.fullmatch(
+        r"git version ([0-9]+)\.([0-9]+)(?:\.[0-9]+(?:[.+~-]\S+)?)?(?: .+)?", version
+    )
+    if (
+        not match
+        or (int(match[1]), int(match[2])) < (2, 56)
+        or re.match(r"git version 2\.56\.0[.-]rc", version)
+    ):
+        raise ValueError(f"{requirement}, found {version!r}")
+
+
 def _git(repo: Path, *args: str) -> bytes:
     executable = shutil.which("git.exe" if sys.platform == "win32" else "git")
     if executable is None or not Path(executable).is_absolute():
         raise ValueError("Git executable must be available on an absolute PATH entry")
+    require_git(executable)
     env = os.environ.copy()
     for key in (
         "GIT_DIR",
