@@ -119,6 +119,9 @@ from racing the final checks. A failed multi-worker operation can leave
 earlier steps complete. Inspect `status` and `worktree list` before taking
 manual action.
 
+See the [comparison with other worktree tools](docs/worktree-tools.md) for
+the design choices and recommendations on merge previews, caching and cleanup.
+
 ## Project integrations
 
 Subclass [Manager](src/gitfanout/manager.py) to supply project-specific options,
