@@ -40,6 +40,55 @@ class RetirementTests(unittest.TestCase):
     def finish(self) -> dict[str, object]:
         return retire.retire(self.root, self.record, self.head, self.archive)
 
+    def test_malformed_handoffs_are_rejected_before_use(self) -> None:
+        data = retire.record_dict(self.record)
+        for key, value in (
+            ("path", "relative"),
+            ("primary", str(self.root / ".." / self.root.name)),
+            ("admin", "bad\0name"),
+            ("owned", 1),
+            ("branch", "work/worker\0"),
+            ("head", self.head[:-1]),
+            ("lane", "C:redirect"),
+            ("lane_root", 42),
+            ("log_root", ""),
+            ("unexpected", None),
+        ):
+            with self.subTest(key=key), self.assertRaises(retire.RetirementError):
+                retire.validate_record({**data, key: value})
+
+    def test_invalid_receipt_stops_retirement(self) -> None:
+        destination, _ = retire._archive(self.root, self.record, self.archive)
+        path = destination / "retirement.json"
+        checkout = destination / "checkout"
+        data = {
+            "record": retire.record_dict(self.record),
+            "phase": "prepared",
+            "revision": self.head,
+        }
+        for key, value in (
+            ("revision", "HEAD"),
+            ("phase", []),
+            ("retained", [str(checkout)]),
+            ("retained", [str(checkout / "log") + "\0"]),
+            ("retained", [str(checkout / ".." / "outside")]),
+            ("native", {"retained": [None]}),
+        ):
+            with self.subTest(key=key, value=value):
+                retire._write(path, {**data, key: value})
+                with self.assertRaises(retire.RetirementError):
+                    self.finish()
+                self.assertTrue(self.path.is_dir())
+
+    def test_invalid_guest_result_preserves_worker_and_prior_receipt(self) -> None:
+        with (
+            patch.object(retire, "_guest", return_value={"retained": "log"}),
+            self.assertRaisesRegex(retire.RetirementError, "invalid retained"),
+        ):
+            self.finish()
+        self.assertTrue(self.path.is_dir())
+        self.assertEqual(self.finish()["status"], "retired")
+
     def test_resume_legacy_journal_and_preserve_outputs(self) -> None:
         record = asdict(self.record)
         del record["log_root"]
@@ -143,8 +192,55 @@ class RetirementTests(unittest.TestCase):
         self.assertTrue(self.path.exists())
 
 
+class HostRetentionTests(unittest.TestCase):
+    def test_replaced_output_stays_in_checkout(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gitfanout-retain-") as folder:
+            root = Path(folder).resolve()
+            source = root / "log"
+            original = root / "previous"
+            destination = root / "archive"
+            source.write_bytes(b"original")
+
+            def replace_output(target: str) -> None:
+                self.assertEqual(Path(target), destination / "checkout" / source.name)
+                source.rename(original)
+                source.write_bytes(b"new")
+
+            with (
+                patch.object(retire, "_git", return_value=b"log\0"),
+                self.assertRaisesRegex(retire.RetirementError, "output changed"),
+            ):
+                retire._retain_host(root, destination, replace_output)
+            self.assertEqual(source.read_bytes(), b"new")
+            self.assertEqual(original.read_bytes(), b"original")
+
+
 @unittest.skipIf(sys.platform == "win32", "native locks require POSIX")
 class NativeTests(unittest.TestCase):
+    def test_reused_selection_and_overlapping_targets(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gitfanout-native-") as folder:
+            root = Path(folder).resolve()
+            first, second = root / "one", root / "two"
+            first.touch()
+            second.touch()
+            target = root / "archive"
+            selected = {first, second}
+            with self.assertRaisesRegex(retire.RetirementError, "overlapping"):
+                native.move_locked([(first, target), (second, target)], lambda: selected)
+
+            snapshots = iter(({first, second}, {second}))
+
+            def changed() -> set[Path]:
+                selected.clear()
+                selected.update(next(snapshots))
+                return selected
+
+            with self.assertRaisesRegex(retire.RetirementError, "locks changed"):
+                native.move_locked([(second, target)], changed)
+            self.assertTrue(first.exists())
+            self.assertTrue(second.exists())
+            self.assertFalse(target.exists())
+
     def test_active_late_and_hard_linked_locks(self) -> None:
         if sys.platform == "win32":
             self.skipTest("native locks require POSIX")

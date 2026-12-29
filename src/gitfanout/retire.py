@@ -4,12 +4,12 @@
 
 import hashlib
 import json
+import ntpath
 import os
-import re
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from typing import Never, cast
+from typing import Never
 
 from . import worktree
 from .atomic import read_json, write_json
@@ -34,7 +34,10 @@ class LaneRecord:
     log_root: str | None = None
 
 
-@dataclass
+_REQUIRED_FIELDS = frozenset(field.name for field in fields(LaneRecord)) - {"log_root"}
+
+
+@dataclass(slots=True)
 class _Retention:
     guest: Callable[[LaneRecord, str, Path], dict[str, object]] | None = None
     log_root: Callable[[], str | None] | None = None
@@ -61,43 +64,55 @@ def _guest(record: LaneRecord, batch: str, root: Path) -> dict[str, object]:
 
 def record_dict(record: LaneRecord) -> dict[str, object]:
     """Preserve the serialized handoff and archive keys of journals without a log root."""
-    fields = cast("dict[str, object]", asdict(record))
+    data = asdict(record, dict_factory=dict[str, object])
     if record.log_root is None:
-        del fields["log_root"]
-    return fields
+        del data["log_root"]
+    return data
+
+
+def _text(value: object, label: str) -> str:
+    if not isinstance(value, str) or not value or "\0" in value:
+        raise RetirementError(f"invalid lane {label}")
+    return value
+
+
+def _absolute(value: object, label: str) -> str:
+    name = _text(value, label)
+    path = Path(name)
+    if not path.is_absolute() or ".." in path.parts:
+        raise RetirementError(f"invalid lane {label}")
+    return name
+
+
+def _lane(value: object) -> str:
+    name = _text(value, "name")
+    if name in {".", ".."} or any(c in name for c in "/\\:") or ntpath.isreserved(name):
+        raise RetirementError("invalid lane name")
+    return name
 
 
 def validate_record(value: object) -> LaneRecord:
     """Reject malformed persisted input before interpreting it as a filesystem path."""
-    keys = set(LaneRecord.__dataclass_fields__)
-    if not isinstance(value, dict) or set(value) - {"log_root"} != keys - {"log_root"}:
+    if not isinstance(value, dict) or value.keys() - {"log_root"} != _REQUIRED_FIELDS:
         raise RetirementError("invalid lane record fields")
-    data = cast("dict[str, object]", value)
-    strings = keys - {"branch", "owned", "log_root"}
-    if any(not isinstance(data[key], str) or not data[key] for key in strings):
-        raise RetirementError("invalid lane record strings")
-    logs = data.get("log_root")
-    if logs is not None and (not isinstance(logs, str) or not logs):
-        raise RetirementError("invalid lane log root")
-    if type(data["owned"]) is not bool or not (
-        data["branch"] is None or (isinstance(data["branch"], str) and data["branch"])
-    ):
-        raise RetirementError("invalid lane ownership or branch")
-    if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", str(data["head"])):
+    branch = value.get("branch")
+    logs = value.get("log_root")
+    owned = value.get("owned")
+    if not isinstance(owned, bool):
+        raise RetirementError("invalid lane ownership")
+    head = value.get("head")
+    if not worktree.is_commit_id(head):
         raise RetirementError("invalid lane commit")
-    lane = str(data["lane"])
-    if lane in {".", ".."} or any(char in lane for char in "/\\\0"):
-        raise RetirementError("invalid lane name")
     return LaneRecord(
-        str(data["path"]),
-        str(data["head"]),
-        cast("str | None", data["branch"]),
-        data["owned"],
-        lane,
-        str(data["lane_root"]),
-        str(data["primary"]),
-        str(data["admin"]),
-        logs,
+        path=_absolute(value.get("path"), "path"),
+        head=head,
+        branch=None if branch is None else _text(branch, "branch"),
+        owned=owned,
+        lane=_lane(value.get("lane")),
+        lane_root=_text(value.get("lane_root"), "root"),
+        primary=_absolute(value.get("primary"), "primary"),
+        admin=_absolute(value.get("admin"), "admin"),
+        log_root=None if logs is None else _text(logs, "log root"),
     )
 
 
@@ -158,11 +173,9 @@ def _unlistable(error: OSError) -> Never:
 
 
 def _entries(directory: Path) -> list[str]:
-    """The names `directory` holds: none when it is absent or not a directory, which
-    holds no lock, and a refusal naming it and the cause when it cannot be listed."""
+    """List possible locks, accepting missing directories and propagating other errors."""
     try:
-        with os.scandir(directory) as found:
-            return [entry.name for entry in found]
+        return [entry.name for entry in directory.iterdir()]
     except FileNotFoundError, NotADirectoryError:
         return []
     except OSError as error:
@@ -170,14 +183,13 @@ def _entries(directory: Path) -> list[str]:
 
 
 def _tree_safe(path: Path, *, checkout: bool = False) -> list[Path]:
-    """Do not traverse links; retain relative internal links with their real targets.
+    """Keep internal directory links with their targets without traversing them.
 
-    A directory that cannot be listed, whether for its permissions or for want of a
-    descriptor, refuses naming it and the cause: what it holds, a nested repository or
-    a producer's `*.lock`, is unknown, so passing over it would vouch for it.
+    An unreadable directory may hide a nested repository or producer lock.
+    Use os.walk to distinguish directory links from ordinary file links.
     """
     found: list[Path] = []
-    if not path.exists():
+    if not _lexists(path):
         return found
     _plain(path)
     for directory, dirs, files in os.walk(path, onerror=_unlistable, followlinks=False):
@@ -222,7 +234,7 @@ def snapshot(
             records = worktree.registered(root)
         owner = worktree._primary_from_records(records)
         record = next((item for item in records[1:] if Path(item.path) == path), None)
-        if record is None or not bool(record.lane) or not bool(record.lane_root):
+        if record is None:
             raise RetirementError(f"not a dedicated registered checkout: {path}")
         verified, admin = worktree._verify_details(
             root,
@@ -241,8 +253,8 @@ def snapshot(
             record.head,
             record.branch,
             owned,
-            record.lane,
-            record.lane_root,
+            _lane(record.lane),
+            _text(record.lane_root, "root"),
             str(owner),
             str(admin.resolve()),
             _policy.log_root() if _policy.log_root else None,
@@ -315,16 +327,9 @@ def _check_identity(
             child = Path(item.path)
             if child != path and child.is_relative_to(path):
                 raise RetirementError(f"nested registered worktree must remain: {child}")
-        for operation in (
-            "MERGE_HEAD",
-            "CHERRY_PICK_HEAD",
-            "REVERT_HEAD",
-            "rebase-merge",
-            "rebase-apply",
-            "sequencer",
-        ):
-            if _lexists(Path(verified.admin) / operation):
-                raise RetirementError(f"unfinished Git operation in worker: {operation}")
+        operation = worktree._operation_in_progress(Path(verified.admin))
+        if operation is not None:
+            raise RetirementError(f"unfinished Git operation in worker: {operation}")
         _clean(path)
         _tree_safe(path, checkout=True)
     except worktree.WorktreeError as exc:
@@ -359,12 +364,10 @@ def _branch_safe(
 
 
 def _retain_host(path: Path, destination: Path, retaining: Callable[[str], None]) -> None:
-    """Move each ignored output Git lists beneath `destination`, ancestors first,
-    passing each target to `retaining` before its move.
+    """Record ignored outputs before moving them, ancestors first.
 
-    Git lists a directory whose own `.gitignore` ignores `*`, as ruff's cache does,
-    together with entries inside it, which travel with the directory: an entry beneath
-    one this pass moved is passed over, and any other target that exists refuses.
+    Git may list both a directory with its own ignore rules and its contents.
+    Skip entries already moved with their parent during this pass.
     """
     ignored = _git(
         path,
@@ -390,6 +393,7 @@ def _retain_host(path: Path, destination: Path, retaining: Callable[[str], None]
         source, target = path / relative, destination / "checkout" / relative
         _plain(source.parent)
         _plain(target)
+        original = source.lstat()
         if source.is_dir():
             _tree_safe(source)
         if _lexists(target):
@@ -398,12 +402,52 @@ def _retain_host(path: Path, destination: Path, retaining: Callable[[str], None]
             )
         target.parent.mkdir(parents=True, exist_ok=True)
         retaining(str(target))
-        # Recording a move can take time. Check the destination again before renaming.
+        # Recording a move can take time. Recheck both paths before renaming.
+        _plain(source.parent)
+        if not os.path.samestat(original, source.lstat()):
+            raise RetirementError(f"ignored output changed during retention: {source}")
         _plain(target.parent)
         if _lexists(target):
             raise RetirementError(f"retained output appeared during retention: {target}")
         source.rename(target)
         moved.add(relative)
+
+
+def _receipt(path: Path, record: LaneRecord, revision: str) -> dict[str, object]:
+    _plain(path)
+    if not _lexists(path):
+        return {"record": record_dict(record), "revision": revision, "phase": "prepared"}
+    try:
+        loaded = read_json(path)
+    except ValueError as exc:
+        raise RetirementError(f"invalid retirement receipt: {exc}") from exc
+    if validate_record(loaded.get("record")) != record:
+        raise RetirementError("retirement receipt belongs to another handoff")
+    if not worktree.is_commit_id(loaded.get("revision")):
+        raise RetirementError("invalid retirement receipt revision")
+    if loaded.get("phase") not in ("prepared", "removing", "removed", "complete"):
+        raise RetirementError("invalid retirement receipt phase")
+    return loaded
+
+
+def _retained_paths(value: object, *, checkout: Path | None = None) -> list[str]:
+    """Validate host destinations locally. A guest uses its own filesystem namespace."""
+    if not isinstance(value, dict):
+        raise RetirementError("invalid native retention receipt")
+    entries = value.get("retained", [])
+    if not isinstance(entries, list):
+        raise RetirementError("invalid retained output paths")
+    paths: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, str) or not entry or "\0" in entry:
+            raise RetirementError("invalid retained output path")
+        if checkout is not None:
+            path = Path(entry)
+            if ".." in path.parts or checkout not in path.parents:
+                raise RetirementError("invalid retained output path")
+            _plain(path.parent)
+        paths.append(entry)
+    return paths
 
 
 def retire(root: Path, record: LaneRecord, revision: str, archive_root: Path) -> dict[str, object]:
@@ -422,45 +466,13 @@ def retire(root: Path, record: LaneRecord, revision: str, archive_root: Path) ->
     revision = worktree._commit(root, revision)
     destination, batch = _archive(root, record, archive_root)
     receipt_path = destination / "retirement.json"
-    receipt: dict[str, object] = {
-        "record": record_dict(record),
-        "revision": revision,
-        "phase": "prepared",
-    }
-    _plain(receipt_path)
-    previous = _lexists(receipt_path)
-    if previous:
-        try:
-            loaded = read_json(receipt_path)
-        except ValueError as exc:
-            raise RetirementError(f"invalid retirement receipt: {exc}") from exc
-        if validate_record(loaded.get("record")) != record:
-            raise RetirementError("retirement receipt belongs to another handoff")
-        if loaded.get("phase") not in ("prepared", "removing", "removed", "complete"):
-            raise RetirementError("invalid retirement receipt phase")
-        retained_paths = loaded.get("retained", [])
-        if not isinstance(retained_paths, list) or any(
-            not isinstance(entry, str)
-            or ".." in Path(entry).parts
-            or not Path(entry).is_relative_to(destination / "checkout")
-            for entry in retained_paths
-        ):
-            raise RetirementError("invalid retained output paths")
-        saved_native = loaded.get("native", {})
-        if not isinstance(saved_native, dict):
-            raise RetirementError("invalid native retention receipt")
-        kept_paths = saved_native.get("retained", [])
-        if not isinstance(kept_paths, list) or not all(
-            isinstance(path, str) for path in kept_paths
-        ):
-            raise RetirementError("invalid native retained paths")
-        receipt = loaded
+    receipt = _receipt(receipt_path, record, revision)
+    retained = _retained_paths(receipt, checkout=destination / "checkout")
+    kept = _retained_paths(receipt.get("native", {}))
     records = _registered(root)
     present = _check_identity(root, record, revision, records=records)
     branch_exists = _branch_safe(root, record, revision, removing=present, records=records)
-    if not present and (
-        not previous or receipt.get("phase") not in {"removing", "removed", "complete"}
-    ):
+    if not present and receipt["phase"] == "prepared":
         raise RetirementError("missing worker has no durable removal receipt")
     # A name may be reused immediately after removal, even with the very same Git tip.
     if present and receipt["phase"] in {"removed", "complete"}:
@@ -470,24 +482,17 @@ def retire(root: Path, record: LaneRecord, revision: str, archive_root: Path) ->
     destination.mkdir(parents=True, exist_ok=True)
     if present:
         _write(receipt_path, receipt)
-        # A resumed native pass no longer finds the outputs an earlier one moved: they
-        # stay recorded, ahead of those this pass moves, each once.
-        earlier = receipt.get("native")
+        # A resumed native pass no longer finds the outputs an earlier one moved.
         native = _guest(record, batch, root)
-        if isinstance(earlier, dict) and earlier.get("retained"):
-            kept = cast(list[str], earlier["retained"])
-            added = [
-                target
-                for target in cast(list[str], native.get("retained", []))
-                if target not in kept
-            ]
-            native = {**native, "retained": kept + added}
+        added = _retained_paths(native)
+        if kept:
+            native = {**native, "retained": list(dict.fromkeys(kept + added))}
         receipt["native"] = native
         _write(receipt_path, receipt)
         # Each host output is recorded once, before it moves, so a pass interrupted on
         # either side of a rename resumes with its target named, and an output still in
         # place moves to that target then; a target whose output had gone is dropped.
-        retained = cast(list[str], receipt.setdefault("retained", []))
+        receipt["retained"] = retained
 
         def retaining(target: str) -> None:
             if target not in retained:
@@ -508,8 +513,12 @@ def retire(root: Path, record: LaneRecord, revision: str, archive_root: Path) ->
         _git(root, "worktree", "remove", "--", record.path)
         receipt["phase"] = "removed"
         _write(receipt_path, receipt)
-    if branch_exists and _branch_safe(root, record, revision, removing=False):
-        _git(root, "branch", "-d", "--", cast("str", record.branch))
+    if (
+        record.branch is not None
+        and branch_exists
+        and _branch_safe(root, record, revision, removing=False)
+    ):
+        _git(root, "branch", "-d", "--", record.branch)
     receipt.update({"phase": "complete", "revision": revision})
     _write(receipt_path, receipt)
     return {
