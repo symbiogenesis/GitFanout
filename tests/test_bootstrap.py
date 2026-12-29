@@ -199,6 +199,36 @@ print(api.value, 'subprocess' in sys.modules)
                     bootstrap.prepare(self.root, self.root)
                 self.assertFalse(self.directory.exists())
 
+    def test_offline_seed_copies_only_verified_sources_to_a_private_cache(self) -> None:
+        primary = self.root / "primary"
+        source = primary / "out" / "gitfanout" / self.revision / "gitfanout"
+        source.mkdir(parents=True)
+        for name, data in self.modules.items():
+            (source / name).write_bytes(data)
+        bytecode = source / "__pycache__"
+        bytecode.mkdir()
+        (bytecode / "api.pyc").write_bytes(b"stale")
+        with patch.object(bootstrap, "_git", side_effect=AssertionError("ran Git")):
+            self.assertEqual(bootstrap.prepare(self.root, seed=primary), self.directory)
+            package = self.directory / "gitfanout"
+            self.assertFalse((package / "__pycache__").exists())
+            (source / "api.py").write_bytes(b"changed")
+            self.assertEqual(bootstrap.prepare(self.root, seed=primary), self.directory)
+            self.assertEqual((package / "api.py").read_bytes(), self.modules["api.py"])
+            bootstrap.verify(self.root)
+
+    def test_seed_must_match_the_destination_pin_before_publication(self) -> None:
+        worker = self.root / "worker"
+        write_json(worker / "tools" / self.pin.name, json.loads(self.pin.read_bytes()))
+        self.modules["api.py"] = b"different"
+        self.files["api.py"] = hashlib.sha256(self.modules["api.py"]).hexdigest()
+        self.write_pin()
+        with patch.object(bootstrap, "blobs", return_value=self.modules):
+            bootstrap.prepare(self.root, self.root)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            bootstrap.prepare(worker, seed=self.root)
+        self.assertFalse((worker / "out").exists())
+
     def test_concurrent_first_use_verifies_winning_cache(self) -> None:
         with (
             patch.object(bootstrap, "blobs", return_value=self.modules),

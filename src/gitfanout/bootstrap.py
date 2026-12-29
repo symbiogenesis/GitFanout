@@ -207,16 +207,28 @@ def blobs(repo: Path, revision: str) -> dict[str, bytes]:
     return _batch_blobs(repo, objects)
 
 
-def prepare(root: Path, repo: Path | None = None, *, activate: bool = False) -> Path:
-    """Publish a verified cache from a local Git source, optionally selecting it for import."""
+def prepare(
+    root: Path,
+    repo: Path | None = None,
+    *,
+    seed: Path | None = None,
+    activate: bool = False,
+) -> Path:
+    """Populate a private cache from a clone or another checkout's verified source files."""
     revision, files = read(root)
     directory = root.resolve() / "out" / "gitfanout" / revision
     if any(p.is_symlink() or p.is_junction() for p in (directory, *directory.parents[:2])):
         raise ValueError(f"redirected GitFanout cache: {directory}")
     if not directory.exists():
-        if repo is None:
-            raise ValueError("missing GitFanout cache, supply a clone with the pinned commit")
-        modules = blobs(repo, revision)
+        if repo is not None:
+            modules = blobs(repo, revision)
+        elif seed is not None:
+            # Trust only the destination pin. Never import from the other checkout.
+            source = seed.resolve() / "out" / "gitfanout" / revision
+            _verify(source, files)
+            modules = {name: (source / "gitfanout" / name).read_bytes() for name in files}
+        else:
+            raise ValueError("missing GitFanout cache, supply a clone or a populated checkout")
         if modules.keys() != files.keys():
             raise ValueError("GitFanout module inventory differs from pin")
         directory.parent.mkdir(parents=True, exist_ok=True)
