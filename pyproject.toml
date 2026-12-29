@@ -48,3 +48,8 @@ select = [
     "PGH", "PIE", "PLE", "PLW", "PTH", "PYI", "Q", "RET", "RSE", "RUF",
     "S", "SIM", "SLOT", "T10", "TID", "TRY004", "UP", "W", "YTT",
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# MarkGuard runs Git and FSFE REUSE by name with fixed arguments and no shell.
+"tools/markguard/__main__.py" = ["S603", "S607"]
+"tools/markguard/audit.py" = ["S603", "S607"]
