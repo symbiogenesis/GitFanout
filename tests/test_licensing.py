@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check the Git inventory and the pinned development tool from a checkout."""
+"""Check package metadata and tracked files against the licensing policy."""
 
 import subprocess
 import sys
@@ -22,9 +22,9 @@ class LicensingTests(unittest.TestCase):
         notice = (ROOT / "NOTICE").read_text(encoding="utf-8")
         self.assertIn(" ".join(("Copyright", policy["copyright"])), notice.splitlines())
 
-    def test_repository_policy_and_tool_pin(self) -> None:
+    def test_repository_policy(self) -> None:
         result = subprocess.run(
-            [sys.executable, "-B", "-W", "error", "-m", "tools.markguard", "check"],
+            [sys.executable, "-B", "-W", "error", "-m", "markguard", "check"],
             cwd=ROOT,
             capture_output=True,
             text=True,

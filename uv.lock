@@ -9,6 +9,7 @@ source = { editable = "." }
 
 [package.dev-dependencies]
 dev = [
+    { name = "markguard" },
     { name = "ruff" },
     { name = "ty" },
 ]
@@ -17,9 +18,15 @@ dev = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "markguard", git = "https://github.com/symbiogenesis/MarkGuard.git?rev=7d4d628e4f6936a4fce71de530641ed00f7042f3" },
     { name = "ruff", specifier = ">=0.17.8" },
     { name = "ty", specifier = ">=1.5.0" },
 ]
+
+[[package]]
+name = "markguard"
+version = "0.1.0"
+source = { git = "https://github.com/symbiogenesis/MarkGuard.git?rev=7d4d628e4f6936a4fce71de530641ed00f7042f3#7d4d628e4f6936a4fce71de530641ed00f7042f3" }
 
 [[package]]
 name = "ruff"

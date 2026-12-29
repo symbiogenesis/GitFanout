@@ -154,7 +154,8 @@ Preserve [LICENSE](LICENSE) and [NOTICE](NOTICE) when redistributing.
 The Python package lives in `src/gitfanout/`. From the repository root,
 use [uv](https://docs.astral.sh/uv/) to install the editable package and the
 development tools pinned in `uv.lock`. Run the checks against the package,
-export script and tests.
+export script and tests. For development without access to the MarkGuard
+remote, see [License checks](#license-checks).
 
 ```console
 uv sync --locked
@@ -171,11 +172,11 @@ implementations of file locking. Ruff checks type annotations, Python 3.15
 idioms, error handling and subprocess usage. Run `uv run --locked ruff format`
 to apply formatting.
 
-To run the tests or `python -m gitfanout` without installing, set
-`PYTHONPATH` to the absolute path of this checkout's `src/` directory.
-Tests use temporary repositories and exercise real merges, failure recovery,
-output retention and branch removal. Run on Windows and Linux to exercise
-both locking implementations.
+To run `python -m gitfanout` without installing, set `PYTHONPATH` to the
+absolute path of this checkout's `src/` directory. The tests require the
+locked development dependencies. They use temporary repositories and
+exercise real merges, failure recovery, output retention and branch removal.
+Run on Windows and Linux to exercise both locking implementations.
 
 ## License checks
 
@@ -185,36 +186,35 @@ source format, the reasons for exceptions and the expected digest of
 [the license text](LICENSES/Apache-2.0.txt). Keep [LICENSE](LICENSE)
 identical to that text.
 
-From a Git checkout, the test suite runs the first command below. It
-checks tracked files and verifies the pinned MarkGuard sources offline.
-Use the second command for a full REUSE audit with the separate FSFE
-`reuse` 6.3.0 executable on `PATH`. MarkGuard's locked `audit` dependency
-group installs it with `charset-normalizer`.
+[MarkGuard](https://github.com/symbiogenesis/MarkGuard) is a development
+dependency pinned to a full Git commit in [pyproject.toml](pyproject.toml)
+and [uv.lock](uv.lock). To update it, change the commit in the `dev` group,
+run `uv lock`, review both files and rerun the checks.
+
+If the remote is unavailable and a sibling MarkGuard checkout contains the
+pinned commit, run this from the repository root in a fresh PowerShell session.
+Git will fetch that commit locally for this session only.
+
+```powershell
+$source = ([uri](Resolve-Path ../MarkGuard).Path).AbsoluteUri
+$env:GIT_CONFIG_COUNT = '1'
+$env:GIT_CONFIG_KEY_0 = "url.$source.insteadOf"
+$env:GIT_CONFIG_VALUE_0 = 'https://github.com/symbiogenesis/MarkGuard.git'
+uv sync --locked
+```
+
+The test suite runs the first check below in a Git checkout. For the optional
+audit, put FSFE `reuse` 6.3.0 with `charset-normalizer` on `PATH`.
 
 ```console
-python -m tools.markguard check
-python -m tools.markguard audit
+uv run --locked markguard check
+uv run --locked markguard audit
 ```
 
 After `uv build --no-sources`, run
-`python -m tools.markguard verify-distribution <wheel> <sdist>` with
+`uv run --locked markguard verify-distribution <wheel> <sdist>` with
 the paths under `dist/`. Both archives must preserve LICENSE and NOTICE
 and omit the development tool.
-
-[MarkGuard](tools/markguard/) is a development-only source snapshot
-under the same Apache-2.0 terms. Its notice follows.
-
-```text
-MarkGuard
-Copyright 2026 Edward Miller
-Adapted from HoldFast and FreeHold.
-```
-
-To refresh from a reviewed MarkGuard checkout, run its `scripts/sync.py`
-with the absolute path to this repository's `tools/` and
-`--revision <full-commit-id>`. Run it again with `--check` to compare
-against the Git blobs. Commit the snapshot and
-[pin](tools/markguard-pin.json) together.
 
 ## License
 

@@ -22,6 +22,7 @@ packages = ["gitfanout"]
 
 [dependency-groups]
 dev = [
+    "markguard @ git+https://github.com/symbiogenesis/MarkGuard.git@7d4d628e4f6936a4fce71de530641ed00f7042f3",
     "ruff>=0.17.8",
     "ty>=1.5.0",
 ]
@@ -48,8 +49,3 @@ select = [
     "PGH", "PIE", "PLE", "PLW", "PTH", "PYI", "Q", "RET", "RSE", "RUF",
     "S", "SIM", "SLOT", "T10", "TID", "TRY004", "UP", "W", "YTT",
 ]
-
-[tool.ruff.lint.per-file-ignores]
-# MarkGuard runs Git and FSFE REUSE by name with fixed arguments and no shell.
-"tools/markguard/__main__.py" = ["S603", "S607"]
-"tools/markguard/audit.py" = ["S603", "S607"]
