@@ -160,6 +160,22 @@ class WorktreeTests(unittest.TestCase):
         self.assertFalse((self.root / ".worktrees").exists())
         self.assertEqual(self.git("branch", "--list", "work/one"), "")
 
+    def test_preflight_batches_index_and_ignore_checks_for_generated_branches(self) -> None:
+        specs = [("one", None), ("two", None), ("three", None)]
+        with patch.object(worktree, "_git", wraps=worktree._git) as git:
+            worktree._plan_lanes(self.root, specs, self.base)
+        commands = [call.args[1] for call in git.call_args_list]
+        self.assertNotIn("check-ref-format", commands)
+        self.assertEqual(commands.count("check-ignore"), 2)  # root and all destinations
+        self.assertEqual(sum("ls-files" in call.args for call in git.call_args_list), 1)
+        with self.assertRaises(worktree.WorktreeError):
+            worktree.create(self.root, "one", self.base, branch="work/invalid..name")
+
+    def test_batched_ignore_matches_stay_with_their_paths(self) -> None:
+        (self.root / ".gitignore").write_text("/one/\n/two/\n!/two/\n", encoding="utf-8")
+        ignored = worktree._ignored_directories(self.root, ["one", "two", "three"])
+        self.assertEqual(ignored, {"one"})
+
     def test_batch_preflights_branch_prefix_and_case_collisions(self) -> None:
         self.git("branch", "work/two/feature")
         self.git("branch", "work/Capital")
@@ -265,7 +281,7 @@ class WorktreeTests(unittest.TestCase):
         blob = self.git("rev-parse", "HEAD:.gitignore")
         self.git("update-index", "--add", "--cacheinfo", f"100644,{blob},.worktrees/blocked/file")
         with self.assertRaisesRegex(worktree.WorktreeError, "tracks entries"):
-            worktree.create(self.root, "blocked", self.base)
+            worktree.create_many(self.root, ["first", "blocked"], self.base)
         self.assertFalse((self.root / ".worktrees").exists())
 
     def test_tag_ambiguity_and_stale_handoff(self) -> None:
