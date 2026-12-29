@@ -17,6 +17,24 @@ from gitfanout import worktree
 
 
 class WorktreeValidationTests(unittest.TestCase):
+    def test_old_project_git_is_rejected_before_checkout_access(self) -> None:
+        self.addCleanup(worktree.configure)
+        worktree.configure(git_executable=lambda: "project-git")
+        executable = str(Path.cwd() / "project-git")
+        error = io.StringIO()
+        with (
+            patch.object(shutil, "which", return_value=executable),
+            patch.object(subprocess, "run") as run,
+            redirect_stderr(error),
+        ):
+            run.return_value.stdout = b"git version 2.52.1\n"
+            args = ["create", "one", "--base", "HEAD", "--repo", str(Path.cwd())]
+            self.assertEqual(worktree.main(args), 1)
+            self.assertIn("Git 2.53", error.getvalue())
+            self.assertIn("2.52.1", error.getvalue())
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], [executable, "--version"])
+
     def test_git_must_not_resolve_relative_to_the_current_checkout(self) -> None:
         with (
             patch.object(shutil, "which", return_value="./git.exe"),

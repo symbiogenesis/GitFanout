@@ -16,6 +16,8 @@ lazy import json
 lazy import shutil
 lazy import subprocess
 
+lazy from .bootstrap import require_git
+
 DIRECTORY: Final = ".worktrees"
 _SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?")
 _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -127,9 +129,9 @@ def _git_overlay(path: Path) -> dict[str, str]:
     return {}
 
 
-def _executable() -> str:
+def _executable(name: str = "git") -> str:
     # Windows can search the current checkout before the directories on PATH.
-    git = shutil.which("git.exe" if sys.platform == "win32" else "git")
+    git = shutil.which("git.exe" if sys.platform == "win32" and name == "git" else name)
     if git is None or not Path(git).is_absolute():
         raise WorktreeError("Git executable must be available on an absolute PATH entry")
     return git
@@ -183,8 +185,15 @@ def _git(
             "unset VOS_GIT_DIR before using worktree commands; each checkout "
             "must resolve its own Git administrative directory"
         )
+    executable = _hooks.git_executable()
+    if not Path(executable).is_absolute():
+        executable = _executable(executable)
+    try:
+        require_git(executable)
+    except ValueError as exc:
+        raise WorktreeError(str(exc)) from exc
     done = subprocess.run(  # noqa: S603 - trusted Git executable, separate argv, no shell
-        [_hooks.git_executable(), "-C", str(root), *args],
+        [executable, "-C", str(root), *args],
         capture_output=True,
         env={
             **_checkout_env(root),

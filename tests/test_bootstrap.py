@@ -38,7 +38,7 @@ class BootstrapTests(unittest.TestCase):
         )
 
     def test_git_version_checked_once_per_executable(self) -> None:
-        versions = (b"2.56", b"2.56.0", b"2.56.1.windows.2", b"2.100.0 (Apple Git-123)", b"3.0.0")
+        versions = (b"2.53", b"2.53.0", b"2.56.1.windows.2", b"2.100.0 (Apple Git-123)", b"3.0.0")
         with patch("subprocess.run") as run:
             for index, version in enumerate(versions):
                 executable = str(self.root / str(index) / "git")
@@ -52,19 +52,19 @@ class BootstrapTests(unittest.TestCase):
         executable = str(self.root / "git")
         with patch("shutil.which", return_value=executable), patch("subprocess.run") as run:
             invalid = (
-                b"git version 2.55.99",
-                b"git version 2.56.0.rc1",
-                b"git version 2.56x",
+                b"git version 2.52.99",
+                b"git version 2.53.0.rc1",
+                b"git version 2.53x",
                 b"unknown",
                 b"",
             )
             for version in invalid:
                 run.return_value.stdout = version
-                with self.assertRaisesRegex(ValueError, r"Git 2\.56") as failure:
+                with self.assertRaisesRegex(ValueError, r"Git 2\.53") as failure:
                     bootstrap.blobs(self.root, self.revision)
                 self.assertIn(repr(version.decode()), str(failure.exception))
             run.side_effect = OSError("inaccessible Git")
-            with self.assertRaisesRegex(ValueError, r"Git 2\.56.*inaccessible Git"):
+            with self.assertRaisesRegex(ValueError, r"Git 2\.53.*inaccessible Git"):
                 bootstrap.blobs(self.root, self.revision)
             self.assertEqual(run.call_count, len(invalid) + 1)
             for call in run.call_args_list:

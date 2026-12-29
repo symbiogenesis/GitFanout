@@ -9,10 +9,11 @@ For changes to GitFanout itself, follow the [local workflow](#working-on-gitfano
 
 ## Quick start
 
-Use Python 3.15 or newer and Git 2.48 or newer on every system that opens
-these worktrees. GitFanout uses Git's relative worktree links so a Windows
-checkout can also be read from WSL. The runtime uses the Python standard
-library and the Git executable.
+Use Python 3.15 or newer and **Git 2.53 or newer** on every system running
+GitFanout. Check `git --version` separately on Windows and in WSL. GitFanout
+uses relative worktree links so both systems can read the same checkout.
+It checks the selected Git executable before the first repository operation.
+The runtime uses the Python standard library and Git.
 
 Install from a checkout with `python -m pip install .`. You can then run
 `gitfanout` or `python -m gitfanout` from any directory. On Linux use `python3`.
