@@ -70,6 +70,49 @@ class BootstrapTests(unittest.TestCase):
             for call in run.call_args_list:
                 self.assertEqual(call.args[0], [executable, "--version"])
 
+    def test_blobs_use_one_binary_safe_batch_after_inventory_checks(self) -> None:
+        empty, binary = b"a" * 40, b"b" * 40
+        entries = (
+            b"100644 blob " + empty + b"\t__init__.py\0"
+            b"100755 blob " + binary + b"\tapi.py\0"
+            b"100644 blob " + empty + b"\tpy.typed\0"
+        )
+        reply = empty + b" blob 0\0\0" + binary + b" blob 3\0\n\0\xff\0"
+        outputs = (self.revision.encode(), b"src/gitfanout\0", entries, reply)
+        with patch.object(bootstrap, "_git", side_effect=outputs) as git:
+            self.assertEqual(
+                bootstrap.blobs(self.root, self.revision),
+                {"__init__.py": b"", "api.py": b"\n\0\xff"},
+            )
+            git.assert_called_with(
+                self.root,
+                "cat-file",
+                "--batch",
+                "--buffer",
+                "-Z",
+                stdin=empty + b"\0" + binary + b"\0",
+            )
+
+    def test_batch_refuses_missing_misordered_or_malformed_blobs(self) -> None:
+        oid = b"a" * 40
+        good = oid + b" blob 1\0x\0"
+        for reply in (
+            b"",
+            oid + b" missing\0",
+            b"b" * 40 + b" blob 1\0x\0",
+            oid + b" tree 1\0x\0",
+            oid + b" blob -1\0x\0",
+            oid + b" blob 2\0x\0",
+            good[:-1],
+            good + good,
+        ):
+            with (
+                self.subTest(reply=reply),
+                patch.object(bootstrap, "_git", return_value=reply),
+                self.assertRaisesRegex(ValueError, "Git blob"),
+            ):
+                bootstrap._batch_blobs(self.root, {"__init__.py": oid})
+
     def test_standalone_loader_uses_only_committed_bytes(self) -> None:
         repo = self.root / "source"
         repo.mkdir()
