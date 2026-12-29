@@ -110,6 +110,17 @@ class Integration(unittest.TestCase):
         self.assertIn("different validation policy", self.invoke("finish", "demo", expected=1))
         self.assertTrue(self.lane.exists())
 
+    def test_locked_worker_can_only_be_handed_off_for_retention(self) -> None:
+        self.git("worktree", "lock", "--reason", "still reviewing", str(self.lane))
+        base = self.git("rev-parse", "HEAD")
+        error = self.invoke("complete", "demo", "--worktree", str(self.lane), expected=1)
+        self.assertIn("still reviewing", error)
+        self.assertFalse(self.batch.exists())
+        self.assertEqual(self.git("rev-parse", "HEAD"), base)
+        self.invoke("complete", "demo", "--host-worktree", str(self.lane))
+        self.assertEqual(self.git("rev-parse", "HEAD^2"), self.git("rev-parse", "work/one"))
+        self.assertTrue(worktree.registered(self.root)[1].locked)
+
     def test_invalid_resume_arguments_leave_pending_merges_untouched(self) -> None:
         check = ["--check", sys.executable, "-c", "pass"]
         self.invoke("init", "demo", "--worktree", str(self.lane), *check)

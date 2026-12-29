@@ -220,6 +220,14 @@ def _tree_safe(path: Path, *, checkout: bool = False) -> list[Path]:
     return found
 
 
+def _require_removable(record: worktree.Worktree) -> None:
+    if record.locked or record.prunable:
+        state = "locked" if record.locked else "unavailable"
+        reason = record.lock_reason if record.locked else record.prunable_reason
+        detail = f" ({reason!r})" if reason is not None else ""
+        raise RetirementError(f"worktree is {state}{detail}: {record.path}")
+
+
 def snapshot(
     root: Path,
     path: Path,
@@ -236,6 +244,8 @@ def snapshot(
         record = next((item for item in records[1:] if Path(item.path) == path), None)
         if record is None:
             raise RetirementError(f"not a dedicated registered checkout: {path}")
+        if owned:
+            _require_removable(record)
         verified, admin = worktree._verify_details(
             root,
             path,
@@ -311,8 +321,7 @@ def _check_identity(
                 raise RetirementError("removed worktree path has been recreated")
             return False
         current = matches[0]
-        if current.locked or current.prunable:
-            raise RetirementError("worktree is locked or unavailable")
+        _require_removable(current)
         if (current.head, current.branch, current.lane, current.lane_root) != (
             record.head,
             record.branch,
