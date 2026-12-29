@@ -37,6 +37,82 @@ class BootstrapTests(unittest.TestCase):
             {"repository": bootstrap.REPOSITORY, "revision": self.revision, "files": self.files},
         )
 
+    def test_git_version_checked_once_per_executable(self) -> None:
+        versions = (b"2.53", b"2.53.0", b"2.56.1.windows.2", b"2.100.0 (Apple Git-123)", b"3.0.0")
+        with patch("subprocess.run") as run:
+            for index, version in enumerate(versions):
+                executable = str(self.root / str(index) / "git")
+                run.return_value.stdout = b"git version " + version + b"\n"
+                bootstrap.require_git(executable)
+                bootstrap.require_git(executable)
+                self.assertEqual(run.call_count, index + 1)
+                self.assertEqual(run.call_args.args[0], [executable, "--version"])
+
+    def test_unsupported_or_unreadable_git_stops_before_repository_access(self) -> None:
+        executable = str(self.root / "git")
+        with patch("shutil.which", return_value=executable), patch("subprocess.run") as run:
+            invalid = (
+                b"git version 2.52.99",
+                b"git version 2.53.0.rc1",
+                b"git version 2.53x",
+                b"unknown",
+                b"",
+            )
+            for version in invalid:
+                run.return_value.stdout = version
+                with self.assertRaisesRegex(ValueError, r"Git 2\.53") as failure:
+                    bootstrap.blobs(self.root, self.revision)
+                self.assertIn(repr(version.decode()), str(failure.exception))
+            run.side_effect = OSError("inaccessible Git")
+            with self.assertRaisesRegex(ValueError, r"Git 2\.53.*inaccessible Git"):
+                bootstrap.blobs(self.root, self.revision)
+            self.assertEqual(run.call_count, len(invalid) + 1)
+            for call in run.call_args_list:
+                self.assertEqual(call.args[0], [executable, "--version"])
+
+    def test_blobs_use_one_binary_safe_batch_after_inventory_checks(self) -> None:
+        empty, binary = b"a" * 40, b"b" * 40
+        entries = (
+            b"100644 blob " + empty + b"\t__init__.py\0"
+            b"100755 blob " + binary + b"\tapi.py\0"
+            b"100644 blob " + empty + b"\tpy.typed\0"
+        )
+        reply = empty + b" blob 0\0\0" + binary + b" blob 3\0\n\0\xff\0"
+        outputs = (self.revision.encode(), b"src/gitfanout\0", entries, reply)
+        with patch.object(bootstrap, "_git", side_effect=outputs) as git:
+            self.assertEqual(
+                bootstrap.blobs(self.root, self.revision),
+                {"__init__.py": b"", "api.py": b"\n\0\xff"},
+            )
+            git.assert_called_with(
+                self.root,
+                "cat-file",
+                "--batch",
+                "--buffer",
+                "-Z",
+                stdin=empty + b"\0" + binary + b"\0",
+            )
+
+    def test_batch_refuses_missing_misordered_or_malformed_blobs(self) -> None:
+        oid = b"a" * 40
+        good = oid + b" blob 1\0x\0"
+        for reply in (
+            b"",
+            oid + b" missing\0",
+            b"b" * 40 + b" blob 1\0x\0",
+            oid + b" tree 1\0x\0",
+            oid + b" blob -1\0x\0",
+            oid + b" blob 2\0x\0",
+            good[:-1],
+            good + good,
+        ):
+            with (
+                self.subTest(reply=reply),
+                patch.object(bootstrap, "_git", return_value=reply),
+                self.assertRaisesRegex(ValueError, "Git blob"),
+            ):
+                bootstrap._batch_blobs(self.root, {"__init__.py": oid})
+
     def test_standalone_loader_uses_only_committed_bytes(self) -> None:
         repo = self.root / "source"
         repo.mkdir()
@@ -122,6 +198,36 @@ print(api.value, 'subprocess' in sys.modules)
                 with self.assertRaisesRegex(ValueError, "differs"):
                     bootstrap.prepare(self.root, self.root)
                 self.assertFalse(self.directory.exists())
+
+    def test_offline_seed_copies_only_verified_sources_to_a_private_cache(self) -> None:
+        primary = self.root / "primary"
+        source = primary / "out" / "gitfanout" / self.revision / "gitfanout"
+        source.mkdir(parents=True)
+        for name, data in self.modules.items():
+            (source / name).write_bytes(data)
+        bytecode = source / "__pycache__"
+        bytecode.mkdir()
+        (bytecode / "api.pyc").write_bytes(b"stale")
+        with patch.object(bootstrap, "_git", side_effect=AssertionError("ran Git")):
+            self.assertEqual(bootstrap.prepare(self.root, seed=primary), self.directory)
+            package = self.directory / "gitfanout"
+            self.assertFalse((package / "__pycache__").exists())
+            (source / "api.py").write_bytes(b"changed")
+            self.assertEqual(bootstrap.prepare(self.root, seed=primary), self.directory)
+            self.assertEqual((package / "api.py").read_bytes(), self.modules["api.py"])
+            bootstrap.verify(self.root)
+
+    def test_seed_must_match_the_destination_pin_before_publication(self) -> None:
+        worker = self.root / "worker"
+        write_json(worker / "tools" / self.pin.name, json.loads(self.pin.read_bytes()))
+        self.modules["api.py"] = b"different"
+        self.files["api.py"] = hashlib.sha256(self.modules["api.py"]).hexdigest()
+        self.write_pin()
+        with patch.object(bootstrap, "blobs", return_value=self.modules):
+            bootstrap.prepare(self.root, self.root)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            bootstrap.prepare(worker, seed=self.root)
+        self.assertFalse((worker / "out").exists())
 
     def test_concurrent_first_use_verifies_winning_cache(self) -> None:
         with (

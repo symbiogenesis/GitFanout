@@ -12,6 +12,7 @@ import ntpath
 import os
 import re
 import sys
+from functools import cache
 from pathlib import Path
 from typing import Final, cast
 lazy import shutil
@@ -99,10 +100,38 @@ def verify(root: Path) -> None:
     _verify(root.resolve() / "out" / "gitfanout" / revision, files)
 
 
-def _git(repo: Path, *args: str) -> bytes:
+@cache
+def require_git(executable: str) -> None:
+    """Check each resolved executable once, without probing Git on cache-only imports."""
+    minimum = (2, 53)
+    requirement = f"Git {minimum[0]}.{minimum[1]} or newer is required"
+    try:
+        result = subprocess.run(  # noqa: S603 - resolved Git executable, fixed arguments
+            [executable, "--version"],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            check=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"{requirement}, could not check {executable}: {exc}") from exc
+    version = result.stdout.decode("ascii", errors="replace").strip()
+    match = re.fullmatch(
+        r"git version ([0-9]+)\.([0-9]+)(?:\.([0-9]+)([.+~-]\S+)?)?(?: .+)?", version
+    )
+    if not match:
+        raise ValueError(f"{requirement}, found {version!r}")
+    release = int(match[1]), int(match[2])
+    candidate = match[3] == "0" and (match[4] or "").startswith((".rc", "-rc", "~rc"))
+    if release < minimum or (release == minimum and candidate):
+        raise ValueError(f"{requirement}, found {version!r}")
+
+
+def _git(repo: Path, *args: str, stdin: bytes = b"") -> bytes:
     executable = shutil.which("git.exe" if sys.platform == "win32" else "git")
     if executable is None or not Path(executable).is_absolute():
         raise ValueError("Git executable must be available on an absolute PATH entry")
+    require_git(executable)
     env = os.environ.copy()
     for key in (
         "GIT_DIR",
@@ -118,11 +147,33 @@ def _git(repo: Path, *args: str) -> bytes:
     return subprocess.run(  # noqa: S603 - resolved Git executable and separate arguments
         [executable, "--no-replace-objects", "-C", str(repo), *args],
         stdout=subprocess.PIPE,
-        stdin=subprocess.DEVNULL,
+        input=stdin,
         env=env,
         check=True,
         timeout=120,
     ).stdout
+
+
+def _batch_blobs(repo: Path, objects: dict[str, bytes]) -> dict[str, bytes]:
+    """Read one response per requested object. Blob bodies can contain NULs."""
+    request = b"".join(oid + b"\0" for oid in objects.values())
+    data = _git(repo, "cat-file", "--batch", "--buffer", "-Z", stdin=request)
+    result: dict[str, bytes] = {}
+    offset = 0
+    for name, expected in objects.items():
+        end = data.find(b"\0", offset)
+        oid, _, size = data[offset:end].partition(b" blob ")
+        if end < 0 or oid != expected or not size.isdigit():
+            raise ValueError(f"invalid Git blob header for {name}")
+        start = end + 1
+        end = start + int(size)
+        if data[end : end + 1] != b"\0":
+            raise ValueError(f"invalid Git blob length for {name}")
+        result[name] = data[start:end]
+        offset = end + 1
+    if offset != len(data):
+        raise ValueError("unexpected trailing Git blob data")
+    return result
 
 
 def blobs(repo: Path, revision: str) -> dict[str, bytes]:
@@ -137,32 +188,48 @@ def blobs(repo: Path, revision: str) -> dict[str, bytes]:
     if paths not in {b"src/gitfanout\0", b"gitfanout\0"}:
         raise ValueError("expected one GitFanout package in the selected commit")
     tree = f"{revision}:{paths[:-1].decode('ascii')}"
-    entries = _git(repo, "ls-tree", "-z", "--format=%(objectmode) %(path)", tree)
-    result: dict[str, bytes] = {}
-    for entry in entries.removesuffix(b"\0").decode().split("\0"):
-        mode, _, name = entry.partition(" ")
-        if mode not in {"100644", "100755"}:
+    entries = _git(repo, "ls-tree", "-z", tree)
+    objects: dict[str, bytes] = {}
+    for entry in entries.removesuffix(b"\0").split(b"\0"):
+        metadata, _, path = entry.partition(b"\t")
+        mode, kind, oid = metadata.split(b" ")
+        name = path.decode()
+        if mode not in {b"100644", b"100755"} or kind != b"blob":
             raise ValueError(f"expected a regular file in the package: {name}")
         if name == "py.typed":
             continue
-        if not is_module(name) or name in result:
+        if not is_module(name) or name in objects:
             raise ValueError(f"unexpected package entry: {name}")
-        result[name] = _git(repo, "cat-file", "blob", f"{tree}/{name}")
-    if "__init__.py" not in result:
+        if len(oid) != len(revision) or not re.fullmatch(rb"[0-9a-f]+", oid):
+            raise ValueError(f"invalid Git object ID for {name}")
+        objects[name] = oid
+    if "__init__.py" not in objects:
         raise ValueError("missing GitFanout package initializer")
-    return result
+    return _batch_blobs(repo, objects)
 
 
-def prepare(root: Path, repo: Path | None = None, *, activate: bool = False) -> Path:
-    """Publish a verified cache from a local Git source, optionally selecting it for import."""
+def prepare(
+    root: Path,
+    repo: Path | None = None,
+    *,
+    seed: Path | None = None,
+    activate: bool = False,
+) -> Path:
+    """Populate a private cache from a clone or another checkout's verified source files."""
     revision, files = read(root)
     directory = root.resolve() / "out" / "gitfanout" / revision
     if any(p.is_symlink() or p.is_junction() for p in (directory, *directory.parents[:2])):
         raise ValueError(f"redirected GitFanout cache: {directory}")
     if not directory.exists():
-        if repo is None:
-            raise ValueError("missing GitFanout cache, supply a clone with the pinned commit")
-        modules = blobs(repo, revision)
+        if repo is not None:
+            modules = blobs(repo, revision)
+        elif seed is not None:
+            # Trust only the destination pin. Never import from the other checkout.
+            source = seed.resolve() / "out" / "gitfanout" / revision
+            _verify(source, files)
+            modules = {name: (source / "gitfanout" / name).read_bytes() for name in files}
+        else:
+            raise ValueError("missing GitFanout cache, supply a clone or a populated checkout")
         if modules.keys() != files.keys():
             raise ValueError("GitFanout module inventory differs from pin")
         directory.parent.mkdir(parents=True, exist_ok=True)

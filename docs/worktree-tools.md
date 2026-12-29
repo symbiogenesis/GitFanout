@@ -20,8 +20,7 @@ from tools that also manage remotes, launch agents or rewrite history.
 [Git's merge manual](https://git-scm.com/docs/git-merge#Documentation/git-merge.txt---overwrite-ignore)
 describes `--no-overwrite-ignore`. GitFanout requests it, but a test with
 Git 2.56.1 for Windows still overwrote an ignored file during a `--no-ff`
-merge. The [Git 2.48 merge implementation](https://github.com/git/git/blob/v2.48.0/merge-ort.c#L4205-L4212)
-also disables preservation of ignored files in that checkout step.
+merge.
 
 GitFanout therefore checks incoming tracked paths before its first merge,
 including a later worker that could overwrite the journal or another checkout.

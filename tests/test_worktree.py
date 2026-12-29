@@ -17,6 +17,24 @@ from gitfanout import worktree
 
 
 class WorktreeValidationTests(unittest.TestCase):
+    def test_old_project_git_is_rejected_before_checkout_access(self) -> None:
+        self.addCleanup(worktree.configure)
+        worktree.configure(git_executable=lambda: "project-git")
+        executable = str(Path.cwd() / "project-git")
+        error = io.StringIO()
+        with (
+            patch.object(shutil, "which", return_value=executable),
+            patch.object(subprocess, "run") as run,
+            redirect_stderr(error),
+        ):
+            run.return_value.stdout = b"git version 2.52.1\n"
+            args = ["create", "one", "--base", "HEAD", "--repo", str(Path.cwd())]
+            self.assertEqual(worktree.main(args), 1)
+            self.assertIn("Git 2.53", error.getvalue())
+            self.assertIn("2.52.1", error.getvalue())
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], [executable, "--version"])
+
     def test_git_must_not_resolve_relative_to_the_current_checkout(self) -> None:
         with (
             patch.object(shutil, "which", return_value="./git.exe"),
@@ -175,6 +193,37 @@ class WorktreeTests(unittest.TestCase):
         (self.root / ".gitignore").write_text("/one/\n/two/\n!/two/\n", encoding="utf-8")
         ignored = worktree._ignored_directories(self.root, ["one", "two", "three"])
         self.assertEqual(ignored, {"one"})
+
+    def test_batch_rechecks_primary_once_and_each_worker_after_checkout(self) -> None:
+        self.git("config", "worktree.guessRemote", "true")
+        self.git("config", "branch.autoSetupMerge", "always")
+        self.git("update-ref", "refs/remotes/origin/one", self.base)
+        with patch.object(worktree, "_git", wraps=worktree._git) as git:
+            workers = worktree.create_many(self.root, ["one", "two", "three"], self.base)
+        calls = [call.args for call in git.call_args_list]
+        checks = calls[
+            max(i for i, call in enumerate(calls) if call[1:3] == ("worktree", "add")) + 1 :
+        ]
+        self.assertEqual(sum("ls-files" in call for call in checks), 1)
+        self.assertEqual(sum("check-ignore" in call for call in checks), 1)
+        self.assertEqual(sum(call[:2] == (self.root, "rev-parse") for call in checks), 1)
+        self.assertEqual(sum("symbolic-ref" in call for call in checks), len(workers))
+        self.assertEqual(self.git("refs", "list", "--format=%(upstream)", "refs/heads/work/"), "")
+
+    def test_sha256_reftable_worktree_uses_full_commit_and_local_ref(self) -> None:
+        repo = self.root / "reftable"
+        self.git(
+            "init", "-q", "--object-format=sha256", "--ref-format=reftable", "-b", "main", str(repo)
+        )
+        (repo / ".gitignore").write_text("/.worktrees/\n", encoding="utf-8")
+        self.git("add", ".gitignore", repo=repo)
+        self.git("commit", "-qm", "base", repo=repo)
+        worker = worktree.create(repo, "sha", "HEAD")
+        self.assertEqual(len(worker["base"]), 64)
+        self.assertEqual(worker["branch"], "work/sha")
+        self.assertEqual(worktree.verify(repo, Path(worker["path"]), worker["base"]), worker)
+        with self.assertRaisesRegex(worktree.WorktreeError, "already exists"):
+            worktree.create(repo, "other", "HEAD", branch="work/sha")
 
     def test_batch_preflights_branch_prefix_and_case_collisions(self) -> None:
         self.git("branch", "work/two/feature")

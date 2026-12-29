@@ -16,6 +16,8 @@ lazy import json
 lazy import shutil
 lazy import subprocess
 
+lazy from .bootstrap import require_git
+
 DIRECTORY: Final = ".worktrees"
 _SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?")
 _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -127,9 +129,9 @@ def _git_overlay(path: Path) -> dict[str, str]:
     return {}
 
 
-def _executable() -> str:
+def _executable(name: str = "git") -> str:
     # Windows can search the current checkout before the directories on PATH.
-    git = shutil.which("git.exe" if sys.platform == "win32" else "git")
+    git = shutil.which("git.exe" if sys.platform == "win32" and name == "git" else name)
     if git is None or not Path(git).is_absolute():
         raise WorktreeError("Git executable must be available on an absolute PATH entry")
     return git
@@ -183,8 +185,15 @@ def _git(
             "unset VOS_GIT_DIR before using worktree commands; each checkout "
             "must resolve its own Git administrative directory"
         )
+    executable = _hooks.git_executable()
+    if not Path(executable).is_absolute():
+        executable = _executable(executable)
+    try:
+        require_git(executable)
+    except ValueError as exc:
+        raise WorktreeError(str(exc)) from exc
     done = subprocess.run(  # noqa: S603 - trusted Git executable, separate argv, no shell
-        [_hooks.git_executable(), "-C", str(root), *args],
+        [executable, "-C", str(root), *args],
         capture_output=True,
         env={
             **_checkout_env(root),
@@ -399,6 +408,13 @@ def _isolated(paths: Sequence[Path], records: list[Worktree]) -> None:
                 )
 
 
+def _dedicated(path: Path, records: list[Worktree]) -> Worktree:
+    matches = [record for record in records[1:] if Path(record.path) == path]
+    if len(matches) != 1 or matches[0].bare:
+        raise WorktreeError(f"not an available dedicated worktree of this repository: {path}")
+    return matches[0]
+
+
 def _verify_details(
     root: Path,
     path: Path,
@@ -413,10 +429,22 @@ def _verify_details(
         raise WorktreeError("verification requires the assigned absolute checkout path")
     path = path.resolve(strict=True)
     records = registered(root) if _records is None else _records
-    matches = [record for record in records[1:] if Path(record.path) == path]
-    if len(matches) != 1 or matches[0].bare:
-        raise WorktreeError(f"not an available dedicated worktree of this repository: {path}")
+    record = _dedicated(path, records)
     _isolated([path], records)
+    expected, (common_root,) = _commit_and_paths(root, base, "--git-common-dir")
+    return _verify_checkout(record, branch, expected, common_root, exact=exact)
+
+
+def _verify_checkout(
+    record: Worktree,
+    branch: str | None,
+    expected: str,
+    common_root: Path,
+    *,
+    exact: bool,
+) -> tuple[WorktreeSummary, Path]:
+    """Check each worker's live identity against the verified repository and base."""
+    path = Path(record.path)
     head, (actual_root, common_path, admin) = _commit_and_paths(
         path,
         "HEAD",
@@ -426,7 +454,6 @@ def _verify_details(
     )
     if actual_root != path:
         raise WorktreeError(f"assigned path is not a checkout root: {path}")
-    expected, (common_root,) = _commit_and_paths(root, base, "--git-common-dir")
     if common_root != common_path:
         raise WorktreeError(f"registered path now belongs to a different repository: {path}")
     backlink = (admin / "gitdir").read_text(encoding="utf-8").removesuffix("\n")
@@ -444,7 +471,7 @@ def _verify_details(
     if ref and not ref.startswith("refs/heads/"):
         raise WorktreeError(f"HEAD is not a local branch: {ref}")
     actual_branch = ref.removeprefix("refs/heads/") or None
-    if matches[0].head != head or matches[0].branch != actual_branch:
+    if record.head != head or record.branch != actual_branch:
         raise WorktreeError(f"worktree HEAD or branch changed during verification: {path}")
     if branch is not None and actual_branch != branch:
         raise WorktreeError(f"expected branch {branch}, found {actual_branch or 'detached HEAD'}")
@@ -522,9 +549,9 @@ def _plan_lanes(
     # Check the whole local branch namespace before allocating the first lane.
     # A prefix collision can make an otherwise fresh branch impossible to create.
     branches = {
-        ref.removeprefix("refs/heads/").casefold()
+        ref.casefold()
         for ref in os.fsdecode(
-            _git(owner, "for-each-ref", "--format=%(refname)", "refs/heads/")
+            _git(owner, "refs", "list", "--format=%(refname:lstrip=2)", "refs/heads/")
         ).split("\n")
         if ref
     }
@@ -564,17 +591,28 @@ def _create_lanes(
         if worktrees.is_symlink() or worktrees.is_junction() or worktrees.resolve() != worktrees:
             raise WorktreeError(f"worktree directory changed before provisioning: {worktrees}")
         _require_unused(target)
-        _git(owner, "worktree", "add", "--relative-paths", "-b", name, "--", str(target), expected)
-    post_records = registered(owner)
-    return [
-        _verify_details(
+        _git(
             owner,
-            target,
+            "worktree",
+            "add",
+            "--relative-paths",
+            "--no-guess-remote",
+            "--no-track",
+            "-b",
+            name,
+            "--",
+            str(target),
             expected,
-            branch=name,
-            exact=True,
-            _records=post_records,
-        )[0]
+        )
+    # Checkout hooks may have changed the primary. Repeat the isolation and base
+    # checks once for the whole batch, then verify each worker's live metadata.
+    post_records = registered(owner)
+    _isolated([target for target, _ in prepared], post_records)
+    commit, (common,) = _commit_and_paths(owner, expected, "--git-common-dir")
+    if commit != expected:
+        raise WorktreeError("base commit changed during worktree creation")
+    return [
+        _verify_checkout(_dedicated(target, post_records), name, expected, common, exact=True)[0]
         for target, name in prepared
     ]
 
