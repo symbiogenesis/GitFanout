@@ -24,6 +24,10 @@ class FanoutError(ValueError):
     """A batch cannot continue safely."""
 
 
+class _MergeError(FanoutError):
+    """A worker merge stopped before the batch could advance."""
+
+
 class BatchArgs(argparse.Namespace):
     """Command arguments. Worker and edit options belong to the relevant subcommands."""
 
@@ -292,6 +296,7 @@ class Manager[B: Batch]:
     policy = "gitfanout"
     legacy_statuses: frozenset[str] = frozenset[str]()
     completion = "Local batch complete."
+    resume_note = ""
 
     def add_options(self, parser: argparse.ArgumentParser) -> None:
         """Extend the init and complete parsers."""
@@ -409,7 +414,14 @@ class Manager[B: Batch]:
             if _git(root, "merge-base", lane.head, "HEAD") == lane.head:
                 continue
             _clean(root)
-            _git(root, "merge", "--no-ff", "-m", _merge_message(root, lane), lane.head)
+            message = _merge_message(root, lane)
+            try:
+                _git(root, "merge", "--no-ff", "-m", message, lane.head)
+            except worktree.WorktreeError as err:
+                raise _MergeError(
+                    f"could not merge {lane.branch or lane.lane} ({lane.head}) into {root}\n"
+                    f"{err}\nRun git status on main. Resolve and commit any conflicts."
+                ) from err
             state["status"] = "integrating"
             _save(path, state)
         state["status"] = "integrated"
@@ -581,7 +593,7 @@ class Manager[B: Batch]:
         for sub in (init, joining, finishing, completing, status):
             sub.add_argument("batch", help="name of the local integration batch")
         args = parser.parse_args(argv, namespace=BatchArgs())
-        path: Path | None = None
+        new_batch: Path | None = None
         try:
             root = find_root().resolve()
             path = _location(root, args.batch) / "state.json"
@@ -589,6 +601,8 @@ class Manager[B: Batch]:
                 if args.command == "init":
                     state = self.initialize(root, args)
                 elif args.command == "complete":
+                    if not retire._lexists(path):
+                        new_batch = path
                     state = self.complete(root, args, path)
                     print(self.completion)
                 else:
@@ -603,11 +617,14 @@ class Manager[B: Batch]:
                     print(f"Journal: {path}")
         except (OSError, ValueError, subprocess.SubprocessError) as err:
             print(f"fanout failed: {err}", file=sys.stderr)
-            if args.command == "complete" and path is not None and path.exists():
+            if isinstance(err, _MergeError) or (new_batch is not None and new_batch.exists()):
                 runner = "python" if sys.platform == "win32" else "python3"
+                action = "integrate" if args.command == "integrate" else "finish"
                 print(
-                    f"Resume after resolving with: {runner} {resume} finish {args.batch}",
+                    f"Resume after resolving with: {runner} {resume} {action} {args.batch}",
                     file=sys.stderr,
                 )
+                if self.resume_note and action == "finish":
+                    print(self.resume_note, file=sys.stderr)
             return 1
         return 0

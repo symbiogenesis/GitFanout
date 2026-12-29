@@ -26,6 +26,8 @@ def _valid_check(value: object) -> bool:
 class Local(Manager[LocalBatch]):
     def __init__(self, check: list[str]) -> None:
         self.check = check
+        if check:
+            self.resume_note = "Append the original --check command and arguments last."
 
     @override
     def options(self, root: Path, args: BatchArgs) -> dict[str, object]:

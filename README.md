@@ -80,8 +80,10 @@ line and journal.
 | `complete NAME` | Run all three steps. |
 | `status NAME [--json]` | Read the last saved journal, even while another process holds the batch lock. Use `--json` to emit only the journal object. |
 
-Resolve and commit conflicts on `main`. If validation fails, fix and commit
-the problem there. Then resume with the same command arguments for the check.
+When a merge stops, GitFanout identifies the worker and prints Git's
+diagnostics. Run `git status` on `main`, resolve any conflicts and commit.
+Run `integrate NAME` again to resume merging only. To finish the batch
+after a conflict or a validation fix, repeat the original check arguments.
 
 ```console
 gitfanout finish change-42 --check python -m unittest discover -s tests

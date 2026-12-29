@@ -94,13 +94,33 @@ class Integration(unittest.TestCase):
 
     def test_conflict_resume_and_host_retention(self) -> None:
         self.commit(self.root, "worker", "from main")
-        self.invoke("complete", "demo", "--host-worktree", str(self.lane), expected=1)
+        check = ["--check", sys.executable, "-c", "pass  # check argument"]
+        with patch.dict(os.environ, LC_ALL="C"):
+            error = self.invoke(
+                "complete", "demo", "--host-worktree", str(self.lane), *check, expected=1
+            )
+        self.assertIn("work/one", error)
+        self.assertIn("CONFLICT", error)
+        self.assertIn("worker", error)
+        self.assertIn("git status", error)
+        self.assertIn("finish demo", error)
+        self.assertIn("original --check", error)
+        self.assertNotIn("check argument", error)
         self.assertIn("AA worker", self.git("status", "--short"))
-        self.invoke("finish", "demo", expected=1)
+        self.invoke("finish", "demo", *check, expected=1)
         self.commit(self.root, "worker", "resolved")
-        self.invoke("finish", "demo")
+        self.invoke("finish", "demo", *check)
         self.assertTrue(self.lane.exists())
         self.assertEqual(self.git("rev-parse", "HEAD^2"), self.git("rev-parse", "work/one"))
+
+    def test_integrate_conflict_preserves_the_requested_recovery_step(self) -> None:
+        self.commit(self.root, "worker", "from main")
+        self.invoke("init", "demo", "--worktree", str(self.lane))
+        self.assertNotIn("Resume", self.invoke("complete", "demo", expected=1))
+        error = self.invoke("integrate", "demo", expected=1)
+        self.assertIn("integrate demo", error)
+        self.assertNotIn("finish demo", error)
+        self.assertEqual(self.git("rev-parse", "MERGE_HEAD"), self.git("rev-parse", "work/one"))
 
     def test_check_uses_integration_checkout_even_with_inherited_git_paths(self) -> None:
         script = (

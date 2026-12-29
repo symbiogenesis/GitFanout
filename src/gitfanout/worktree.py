@@ -195,10 +195,11 @@ def _git(
         timeout=60,
     )
     if done.returncode not in allowed:
-        raise WorktreeError(
-            done.stderr.decode("utf-8", errors="replace").strip()
-            or f"git {args[0]} exited {done.returncode}"
-        )
+        detail = done.stderr.decode("utf-8", errors="replace").strip()
+        # Merge reports conflicting paths on stdout. Other commands can emit binary data.
+        if args[0] == "merge" and done.stdout:
+            detail = f"{done.stdout.decode('utf-8', errors='replace').strip()}\n{detail}".strip()
+        raise WorktreeError(detail or f"git {args[0]} exited {done.returncode}")
     return done.stdout
 
 
