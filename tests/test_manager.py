@@ -352,6 +352,31 @@ class Integration(unittest.TestCase):
         self.assertIn(".gitignore", self.invoke("init", "demo", expected=1))
         self.assertFalse(self.batch.exists())
 
+    def test_same_batch_name_in_another_repository_does_not_contend(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            other = Path(directory).resolve()
+            worktree._git(other, "init", "-q", "-b", "main")
+            (other / ".gitignore").write_text("/out/\n", encoding="utf-8")
+            with _exclusive(other, "demo"):
+                self.invoke("init", "demo")
+                self.assertEqual(read_json(self.batch)["root"], str(self.root))
+                self.assertFalse((other / "out" / "fanout" / "demo").exists())
+                with _exclusive(self.root, "demo"):
+                    self.assertIn("another fanout", self.invoke("init", "other", expected=1))
+
+    def test_worker_operation_blocks_initialization_and_resume(self) -> None:
+        marker = Path(worktree._git(self.lane, "rev-parse", "--absolute-git-dir").decode().strip())
+        operation = marker / "BISECT_LOG"
+        operation.touch()
+        args = ["init", "demo", "--worktree", str(self.lane)]
+        self.assertIn("BISECT_LOG", self.invoke(*args, expected=1))
+        self.assertFalse(self.batch.exists())
+        operation.unlink()
+        self.invoke(*args)
+        operation.touch()
+        self.assertIn("BISECT_LOG", self.invoke("integrate", "demo", expected=1))
+        self.assertEqual(read_json(self.batch)["status"], "initialized")
+
     def test_unfinished_bisect_blocks_initialization(self) -> None:
         (self.root / ".git" / "BISECT_LOG").touch()
         self.assertIn("BISECT_LOG", self.invoke("init", "demo", expected=1))

@@ -66,11 +66,15 @@ def _dirty_git_op(root: Path) -> str | None:
     return worktree._operation_in_progress(admin)
 
 
+def _check_operation(admin: Path) -> None:
+    if (name := worktree._operation_in_progress(admin)) is not None:
+        raise ValueError(f"finish or abort the existing Git operation first: {name}")
+
+
 def _no_git_op(root: Path) -> str:
     """Check for pending operations and read the current commit in one Git process."""
     head, (admin,) = worktree._commit_and_paths(root, "HEAD", "--absolute-git-dir")
-    if (name := worktree._operation_in_progress(admin)) is not None:
-        raise ValueError(f"finish or abort the existing Git operation first: {name}")
+    _check_operation(admin)
     return head
 
 
@@ -82,10 +86,24 @@ def _is_clean(root: Path) -> bool:
     return not _status(root) and _dirty_git_op(root) is None
 
 
-def _clean(root: Path) -> str:
+def _require_clean_status(root: Path) -> None:
     if status := _status(root):
         raise ValueError(f"checkout has uncommitted inputs: {root}\n{status}")
+
+
+def _clean(root: Path) -> str:
+    _require_clean_status(root)
     return _no_git_op(root)
+
+
+def _clean_snapshot(
+    root: Path, worker: Path, *, owned: bool, records: list[worktree.Worktree] | None = None
+) -> retire.LaneRecord:
+    """Check operation markers in the administrative directory verified by snapshot."""
+    _require_clean_status(worker)
+    lane = retire.snapshot(root, worker, owned=owned, records=records)
+    _check_operation(Path(lane.admin))
+    return lane
 
 
 def _location(root: Path, name: str) -> Path:
@@ -103,9 +121,10 @@ def _location(root: Path, name: str) -> Path:
 
 
 @contextmanager
-def _exclusive(root: Path) -> Generator[None]:
-    """All batches in one integration checkout share a process-lifetime lock."""
-    directory = _location(root, "lock").parent
+def _exclusive(root: Path, batch: str = "lock") -> Generator[Path]:
+    """Lock one integration checkout and yield its checked batch directory."""
+    target = _location(root, batch)
+    directory = target.parent
     directory.mkdir(parents=True, exist_ok=True)
     lock = directory / ".lock"
     try:
@@ -139,7 +158,7 @@ def _exclusive(root: Path) -> Generator[None]:
             raise FanoutError("another fanout command owns this integration checkout") from err
         if not os.path.samestat(opened, lock.lstat()):
             raise FanoutError("integration lock changed while acquiring it")
-        yield
+        yield target
 
 
 def _save(path: Path, state: Batch) -> None:
@@ -149,15 +168,20 @@ def _save(path: Path, state: Batch) -> None:
     write_json(path, state)
 
 
-def _checkout(root: Path, state: Batch) -> None:
+def _checkout(root: Path, state: Batch) -> str:
     if state["branch"] != "main":
         raise ValueError("completion requires main; initialize a new batch on main")
-    top = _git(root, "rev-parse", "--show-toplevel")
-    if top != root.as_posix() and Path(top).resolve() != root:
+    head, (top, admin) = worktree._commit_and_paths(
+        root, "HEAD", "--show-toplevel", "--absolute-git-dir"
+    )
+    if top != root:
         raise ValueError("integration root is no longer a checkout")
     if _git(root, "symbolic-ref", "HEAD") != "refs/heads/main":
         raise ValueError("integration branch changed since batch initialization")
-    _git(root, "merge-base", "--is-ancestor", state["base"], "HEAD")
+    if head != state["base"]:
+        _git(root, "merge-base", "--is-ancestor", state["base"], head)
+    _check_operation(admin)
+    return head
 
 
 def _merge_message(root: Path, lane: retire.LaneRecord) -> str:
@@ -233,8 +257,8 @@ def _changed_paths(root: Path, base: str, revision: str) -> list[str]:
 
 
 def _settled(root: Path, state: Batch, revision: str) -> None:
-    _checkout(root, state)
-    if _clean(root) != revision:
+    _require_clean_status(root)
+    if _checkout(root, state) != revision:
         raise ValueError("integration revision changed during local validation or retirement")
 
 
@@ -422,24 +446,19 @@ class Manager[B: Batch]:
         if retire._lexists(path):
             raise ValueError(f"batch already exists: {path}")
         extras = self.options(root, args)
-        if allow_dirty:
-            _no_git_op(root)
-        else:
-            _clean(root)
+        base = _no_git_op(root) if allow_dirty else _clean(root)
         paths = [*args.worktree, *args.host_worktree]
         if len({worker.resolve() for worker in paths}) != len(paths):
             raise ValueError("a worktree may appear only once in a batch")
         for worker in paths:
             if worker.resolve() == root:
                 raise ValueError("integration checkout cannot be its own worker")
-            _clean(worker)
         records = worktree.registered(root) if paths else []
         lanes = [
-            retire.snapshot(root, worker, owned=owned, records=records)
+            _clean_snapshot(root, worker, owned=owned, records=records)
             for owned, selected in ((True, args.worktree), (False, args.host_worktree))
             for worker in selected
         ]
-        base = worktree._commit(root, "HEAD")
         _check_merge_paths(root, base, lanes)
         fields: dict[str, object] = {
             **extras,
@@ -459,18 +478,16 @@ class Manager[B: Batch]:
         return state
 
     def integrate(self, root: Path, state: B, path: Path) -> None:
-        _checkout(root, state)
+        head = _checkout(root, state)
         if state["status"] in {"retiring", "complete"}:
             raise ValueError("batch already integrated, use finish to resume")
-        head = _no_git_op(root)
         lanes = [retire.validate_record(raw) for raw in state["lanes"]]
         # A resumed batch may predate the path check or have a different main tip.
         _check_merge_paths(root, head, lanes)
-        for lane in lanes:
+        for index, lane in enumerate(lanes):
             if lane.path in state["retired"]:
                 continue
-            _clean(Path(lane.path))
-            current = retire.snapshot(root, Path(lane.path), owned=lane.owned)
+            current = _clean_snapshot(root, Path(lane.path), owned=lane.owned)
             if current != lane:
                 raise ValueError(f"worker handoff changed; create a new batch: {lane.path}")
             # An already integrated lane permits authored integrator edits on resume.
@@ -485,14 +502,15 @@ class Manager[B: Batch]:
                     f"could not merge {lane.branch or lane.lane} ({lane.head}) into {root}\n"
                     f"{err}\nRun git status on main. Resolve and commit any conflicts."
                 ) from err
-            state["status"] = "integrating"
-            _save(path, state)
+            if index + 1 < len(lanes):
+                state["status"] = "integrating"
+                _save(path, state)
         state["status"] = "integrated"
         _save(path, state)
 
     def _prepare(
         self, root: Path, paths: list[str], message: str | None, *, require_clean: bool = True
-    ) -> None:
+    ) -> str:
         """Preview and commit only the requested paths after project repair."""
         _check_edits(paths, message)
         _no_git_op(root)
@@ -507,17 +525,17 @@ class Manager[B: Batch]:
                 _preview(root, relative)
             _git(root, "--literal-pathspecs", "add", "--", *normalized)
         self.repair(root)
-        if message is not None or not require_clean:
-            _no_git_op(root)
         if message is not None:
+            _no_git_op(root)
             _commit_edits(root, normalized, message)
-        if require_clean:
-            try:
-                _clean(root)
-            except ValueError as err:
-                raise ValueError(
-                    f"{err}\nInspect diffs and commit by path before rerunning fanout finish."
-                ) from err
+        if not require_clean:
+            return _no_git_op(root)
+        try:
+            return _clean(root)
+        except ValueError as err:
+            raise ValueError(
+                f"{err}\nInspect diffs and commit by path before rerunning fanout finish."
+            ) from err
 
     def settle(self, root: Path, state: B, path: Path, args: BatchArgs) -> str:
         if path != root / "out" / "fanout" / state["batch"] / "state.json":
@@ -527,8 +545,7 @@ class Manager[B: Batch]:
             if state.get("revision") == state.get("validated_revision") == head:
                 _clean(root)
                 return head
-        self._prepare(root, args.path, args.message)
-        revision = _git(root, "rev-parse", "HEAD")
+        revision = self._prepare(root, args.path, args.message)
         self.validate(root, state)
         return revision
 
@@ -659,8 +676,13 @@ class Manager[B: Batch]:
         new_batch: Path | None = None
         try:
             root = find_root().resolve()
-            path = _location(root, args.batch) / "state.json"
-            with nullcontext() if args.command == "status" else _exclusive(root):
+            access = (
+                nullcontext(_location(root, args.batch))
+                if args.command == "status"
+                else _exclusive(root, args.batch)
+            )
+            with access as directory:
+                path = directory / "state.json"
                 if args.command == "init":
                     state = self.initialize(root, args)
                 elif args.command == "complete":

@@ -182,11 +182,12 @@ def _entries(directory: Path) -> list[str]:
         _unlistable(error)
 
 
-def _tree_safe(path: Path, *, checkout: bool = False) -> list[Path]:
+def _tree_safe(path: Path, *, checkout: bool = False, collect: bool = True) -> list[Path]:
     """Keep internal directory links with their targets without traversing them.
 
     An unreadable directory may hide a nested repository or producer lock.
     Use os.walk to distinguish directory links from ordinary file links.
+    Guest lock selectors need the entries. Host safety checks only need validation.
     """
     found: list[Path] = []
     if not _lexists(path):
@@ -210,13 +211,12 @@ def _tree_safe(path: Path, *, checkout: bool = False) -> list[Path]:
                 # Python venv lib64 -> lib is retained by the enclosing rename.
                 # Its real target is traversed, and its locks held, independently below.
                 dirs.remove(name)
-                continue
-            found.append(child)
-        for name in files:
-            child = current / name
-            if checkout and name == ".git" and current != path:
-                raise RetirementError(f"nested checkout must be retired separately: {child}")
-            found.append(child)
+            elif collect:
+                found.append(child)
+        if checkout and current != path and ".git" in files:
+            raise RetirementError(f"nested checkout must be retired separately: {current / '.git'}")
+        if collect:
+            found.extend(current / name for name in files)
     return found
 
 
@@ -314,7 +314,8 @@ def _check_identity(
         _contained(Path(record.primary), path)
         if root.resolve() == path:
             raise RetirementError("the integration checkout cannot retire itself")
-        _git(root, "merge-base", "--is-ancestor", record.head, revision)
+        if record.head != revision:
+            _git(root, "merge-base", "--is-ancestor", record.head, revision)
         matches = [item for item in records if Path(item.path) == path]
         if not matches:
             if _lexists(path):
@@ -340,7 +341,7 @@ def _check_identity(
         if operation is not None:
             raise RetirementError(f"unfinished Git operation in worker: {operation}")
         _clean(path)
-        _tree_safe(path, checkout=True)
+        _tree_safe(path, checkout=True, collect=False)
     except worktree.WorktreeError as exc:
         raise RetirementError(str(exc)) from exc
     return True
@@ -364,7 +365,9 @@ def _branch_safe(
         return False
     if current != record.head:
         raise RetirementError("worker branch changed after handoff")
-    if current != revision:
+    # Before removal, _check_identity just proved ancestry for this exact tip.
+    # Recheck it independently when pruning a branch after removal.
+    if not removing and current != revision:
         _git(root, "merge-base", "--is-ancestor", current, revision)
     for item in records if records is not None else _registered(root):
         if item.branch == record.branch and (not removing or item.path != record.path):
@@ -404,7 +407,7 @@ def _retain_host(path: Path, destination: Path, retaining: Callable[[str], None]
         _plain(target)
         original = source.lstat()
         if source.is_dir():
-            _tree_safe(source)
+            _tree_safe(source, collect=False)
         if _lexists(target):
             raise RetirementError(
                 f"retained output already exists; review before resuming: {target}"
