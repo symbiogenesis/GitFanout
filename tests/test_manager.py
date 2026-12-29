@@ -86,7 +86,8 @@ class Integration(unittest.TestCase):
         self.assertEqual(state["validated_revision"], self.git("rev-parse", "HEAD"))
         original = self.batch.read_bytes()
         with _exclusive(self.root):
-            self.invoke("status", "demo")
+            self.assertIn("Journal:", self.invoke("status", "demo"))
+            self.assertEqual(json.loads(self.invoke("status", "demo", "--json")), state)
             self.assertIn("another fanout", self.invoke("finish", "demo", expected=1))
         self.invoke("finish", "demo")
         self.assertEqual(original, self.batch.read_bytes())

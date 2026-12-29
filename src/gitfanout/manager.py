@@ -34,6 +34,7 @@ class BatchArgs(argparse.Namespace):
     defer: list[str]
     path: list[str]
     message: str | None
+    json: bool
 
 
 class Batch(TypedDict):
@@ -577,6 +578,7 @@ class Manager[B: Batch]:
                 help="commit message for explicitly selected --path files",
             )
         status = subs.add_parser("status", allow_abbrev=False, help="read only the local journal")
+        status.add_argument("--json", action="store_true", help="print only the journal as JSON")
         for sub in (init, joining, finishing, completing, status):
             sub.add_argument("batch", help="name of the local integration batch")
         args = parser.parse_args(argv, namespace=BatchArgs())
@@ -598,7 +600,8 @@ class Manager[B: Batch]:
                         self.finish(root, state, path, args)
                         print(self.completion)
                 print(json.dumps(state, indent=2))
-                print(f"Journal: {path}")
+                if args.command != "status" or not args.json:
+                    print(f"Journal: {path}")
         except (OSError, ValueError, subprocess.SubprocessError) as err:
             print(f"fanout failed: {err}", file=sys.stderr)
             if args.command == "complete" and path is not None and path.exists():

@@ -56,7 +56,7 @@ Python's unit tests.
 
 ```console
 gitfanout complete change-42 --worktree <parser-path> --worktree <docs-path> --check python -m unittest discover -s tests
-gitfanout status change-42
+gitfanout status change-42 --json
 ```
 
 Use an absolute path for each worker. Use `--host-worktree` for a checkout
@@ -78,7 +78,7 @@ line and journal.
 | `integrate NAME` | Merge the recorded commits with merge commits. Leave conflicts for the integrator. |
 | `finish NAME` | Integrate pending workers, validate, retain outputs and retire owned workers. |
 | `complete NAME` | Run all three steps. |
-| `status NAME` | Read the last saved journal, including while another process holds the batch lock. |
+| `status NAME [--json]` | Read the last saved journal, even while another process holds the batch lock. Use `--json` to emit only the journal object. |
 
 Resolve and commit conflicts on `main`. If validation fails, fix and commit
 the problem there. Then resume with the same command arguments for the check.
