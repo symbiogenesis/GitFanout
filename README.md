@@ -180,11 +180,27 @@ python scripts/sync.py <tools-directory> --revision <full-commit-id> --pin-only
 python scripts/sync.py <tools-directory> --revision <full-commit-id> --pin-only --check
 ```
 
-Review and commit `gitfanout-pin.json` in the consumer. Its loader reads
-the pinned commit from a sibling checkout, a clone selected by
-`GITFANOUT_REPO`, or GitHub. Run `python tools/run.py worktree list` to
-populate the ignored cache. Set `GITFANOUT_OFFLINE=1` to disable fetching.
-The loader verifies module names and SHA-256 digests before import.
+Review and commit `gitfanout-pin.json` in the consumer. The manifest includes
+the digest of [bootstrap.py](src/gitfanout/bootstrap.py). This module uses
+only the Python standard library and Git and runs before the package is on
+the import path. Pin generation and cache installation use the same Git blob
+reader and package checks.
+
+The consumer chooses where to get that first module. On a cache hit, read
+`out/gitfanout/<commit>/gitfanout/bootstrap.py`. Otherwise read the Git blob
+`<commit>:src/gitfanout/bootstrap.py` from a clone. Check the repository,
+full commit ID and SHA-256 of those bytes against the tracked pin before
+running them. Execute the checked bytes in a fresh module namespace and
+call `prepare(root, repo, activate=True)`. Pass the consumer root and the
+source clone, or `None` for the clone on a cache hit. The loader checks every
+module and publishes the complete directory atomically. It returns the
+verified import path. Omit `activate=True` to leave the import path unchanged.
+Use `verify(root)` to check a populated cache without writing or running Git.
+
+Both projects use a sibling checkout, a clone selected by `GITFANOUT_REPO`,
+or a temporary fetch of the pinned commit from GitHub. Run
+`python tools/run.py worktree list` to populate the checkout's ignored cache.
+Set `GITFANOUT_OFFLINE=1` to disable fetching.
 
 For older consumers that still distribute a snapshot, omitting `--pin-only`
 exports the Python modules alongside the manifest. Use `--check` in the same

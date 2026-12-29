@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise the pre-import loader independently of a package installation."""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from pathlib import Path
+from typing import override
+from unittest.mock import patch
+
+from gitfanout import bootstrap, worktree
+from gitfanout.atomic import write_json
+
+
+class BootstrapTests(unittest.TestCase):
+    @override
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.pin = self.root / "tools" / "gitfanout-pin.json"
+        self.revision = "1" * 40
+        self.modules = {"__init__.py": b"# package\n", "api.py": b"value = 42\n"}
+        self.files = {name: hashlib.sha256(data).hexdigest() for name, data in self.modules.items()}
+        self.directory = self.root / "out" / "gitfanout" / self.revision
+        self.write_pin()
+
+    def write_pin(self) -> None:
+        write_json(
+            self.pin,
+            {"repository": bootstrap.REPOSITORY, "revision": self.revision, "files": self.files},
+        )
+
+    def test_standalone_loader_uses_only_committed_bytes(self) -> None:
+        repo = self.root / "source"
+        repo.mkdir()
+        git = partial(
+            worktree._git,
+            repo,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        )
+        git("init", "-q", "-b", "main")
+        package = repo / "src" / "gitfanout"
+        package.mkdir(parents=True)
+        (repo / ".gitattributes").write_bytes(b"* text eol=lf\n")
+        (package / "py.typed").touch()
+        for name, data in self.modules.items():
+            (package / name).write_bytes(data)
+        git("add", "-A")
+        git("commit", "-qm", "package")
+        self.revision = git("rev-parse", "HEAD").decode().strip()
+        self.write_pin()
+        (package / "api.py").write_bytes(b"raise RuntimeError\n")
+        # No installation or package-relative imports are available in this interpreter.
+        program = """
+import runpy, sys
+from pathlib import Path
+loader = runpy.run_path(sys.argv[1])
+root, source = map(Path, sys.argv[2:])
+loader['prepare'](root, source, activate=True)
+from gitfanout import api
+print(api.value)
+"""
+        result = subprocess.run(  # noqa: S603 - fixed program using this interpreter
+            [sys.executable, "-ISB", "-c", program, bootstrap.__file__, self.root, repo],
+            capture_output=True,
+            check=True,
+            timeout=60,
+            env={**os.environ, "GIT_DIR": str(self.root / "wrong")},
+        )
+        self.assertEqual(result.stdout.strip(), b"42")
+        bootstrap.verify(self.root)
+
+    def test_offline_reuse_and_tamper_refusal(self) -> None:
+        with self.assertRaisesRegex(ValueError, "missing"):
+            bootstrap.prepare(self.root)
+        with patch.object(bootstrap, "blobs", return_value=self.modules) as fetch:
+            self.assertEqual(bootstrap.prepare(self.root, self.root), self.directory)
+            self.assertEqual(bootstrap.prepare(self.root), self.directory)
+            package = self.directory / "gitfanout"
+            (package / "__pycache__").mkdir()
+            bootstrap.verify(self.root)
+            extra = self.directory / "shadow.py"
+            extra.touch()
+            with self.assertRaisesRegex(ValueError, "unexpected"):
+                bootstrap.prepare(self.root)
+            extra.unlink()
+            (package / "extra.py").touch()
+            with self.assertRaisesRegex(ValueError, "unexpected"):
+                bootstrap.verify(self.root)
+            (package / "extra.py").unlink()
+            (package / "api.py").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "differs"):
+                bootstrap.prepare(self.root, self.root)
+            fetch.assert_called_once()
+
+    def test_bad_inventory_or_digest_never_published(self) -> None:
+        for blobs in ({"__init__.py": b""}, {**self.modules, "api.py": b"changed"}):
+            with patch.object(bootstrap, "blobs", return_value=blobs):
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    bootstrap.prepare(self.root, self.root)
+                self.assertFalse(self.directory.exists())
+
+    def test_concurrent_first_use_verifies_winning_cache(self) -> None:
+        with (
+            patch.object(bootstrap, "blobs", return_value=self.modules),
+            ThreadPoolExecutor(max_workers=4) as pool,
+        ):
+            paths = list(pool.map(partial(bootstrap.prepare, self.root), [self.root] * 8))
+        self.assertEqual(paths, [self.directory] * 8)
+        bootstrap.verify(self.root)
+        self.assertEqual(list(self.directory.parent.iterdir()), [self.directory])
+
+    def test_malformed_pins_fail_before_git(self) -> None:
+        valid = json.loads(self.pin.read_bytes())
+        invalid = [
+            {"revision": "main"},
+            {"repository": "https://example.invalid"},
+            {"extra": True},
+            {"files": {}},
+            {"files": {"__init__.py": "1"}},
+            *({"files": {**self.files, name: "1" * 64}} for name in ("../a.py", "aux.py")),
+        ]
+        with patch.object(bootstrap, "blobs", side_effect=AssertionError("ran Git")):
+            for change in invalid:
+                write_json(self.pin, {**valid, **change})
+                with self.assertRaises(ValueError):
+                    bootstrap.prepare(self.root, self.root)
+            self.pin.write_bytes(b'{"files": {}, "files": {}}')
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                bootstrap.read(self.root)
