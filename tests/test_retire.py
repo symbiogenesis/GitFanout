@@ -202,6 +202,16 @@ class RetirementTests(unittest.TestCase):
 
 
 class HostRetentionTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "Windows reports a missing path below a file")
+    def test_archive_parents_can_be_missing_but_not_regular_files(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            parent = Path(folder).resolve() / "archive"
+            destination = parent / "checkout" / "log"
+            retire._plain(destination)
+            parent.touch()
+            with self.assertRaises(NotADirectoryError):
+                retire._plain(destination)
+
     def test_guest_lock_selectors_still_receive_tree_entries(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()

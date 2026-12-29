@@ -132,7 +132,8 @@ def _registered(root: Path) -> list[worktree.Worktree]:
 
 def _plain(path: Path) -> None:
     """Reject paths redirected by a link or a Windows junction."""
-    if not path.is_absolute() or path.resolve() != path:
+    # Archive parents may not exist yet. Propagate other resolution errors before any move.
+    if not path.is_absolute() or Path(os.path.realpath(path, strict=os.path.ALLOW_MISSING)) != path:
         raise RetirementError(f"path redirects or is not absolute: {path}")
     for part in (path, *path.parents):
         if part.is_symlink() or part.is_junction():

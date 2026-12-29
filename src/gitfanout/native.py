@@ -42,7 +42,7 @@ def move_locked(
     # A selector may update and return the same set on both calls.
     moves = tuple(targets)
     lock_paths = frozenset(select_locks())
-    paths = {path for pair in moves for path in pair}
+    paths = {*pair for pair in moves}
     if len(paths) != 2 * len(moves) or any(not paths.isdisjoint(path.parents) for path in paths):
         raise RetirementError("native moves must use distinct, non-overlapping paths")
     for before, after in moves:
