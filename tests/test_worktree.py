@@ -4,10 +4,11 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
-from contextlib import chdir, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path, PureWindowsPath
 from typing import override
 from unittest.mock import patch
@@ -15,9 +16,49 @@ from unittest.mock import patch
 from gitfanout import worktree
 
 
+class WorktreeValidationTests(unittest.TestCase):
+    def test_git_must_not_resolve_relative_to_the_current_checkout(self) -> None:
+        with (
+            patch.object(shutil, "which", return_value="./git.exe"),
+            self.assertRaisesRegex(worktree.WorktreeError, "absolute PATH entry"),
+        ):
+            worktree._executable()
+
+    def test_operation_markers_are_checked_even_when_metadata_is_unreadable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            admin = Path(directory)
+            self.assertIsNone(worktree._operation_in_progress(admin))
+            (admin / "BISECT_LOG").touch()
+            self.assertEqual(worktree._operation_in_progress(admin), "BISECT_LOG")
+            with patch.object(Path, "lstat", side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    worktree._operation_in_progress(admin)
+                with self.assertRaises(PermissionError):
+                    worktree._require_unused(admin / "new")
+
+    def test_only_full_commit_ids_are_accepted(self) -> None:
+        for length in (40, 64):
+            self.assertTrue(worktree.is_commit_id("a" * length))
+        for value in (None, "A" * 40, "1" * 39, "2" * 41, "a" * 64 + "\n", "HEAD"):
+            self.assertFalse(worktree.is_commit_id(value))
+        with (
+            patch.object(worktree, "_git", return_value=b"bad-id\n"),
+            self.assertRaisesRegex(worktree.WorktreeError, "invalid commit ID"),
+        ):
+            worktree._commit(Path.cwd(), "HEAD")
+
+    def test_ambiguous_worktree_records_are_rejected(self) -> None:
+        with (
+            patch.object(worktree, "_git", return_value=b"worktree a\0worktree b\0\0"),
+            self.assertRaisesRegex(worktree.WorktreeError, "duplicate worktree field"),
+        ):
+            worktree.registered(Path.cwd())
+
+
 class WorktreeTests(unittest.TestCase):
     @override
     def setUp(self) -> None:
+        self.executable = worktree._executable()
         directory = tempfile.TemporaryDirectory(prefix="gitfanout test ")
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
@@ -28,11 +69,19 @@ class WorktreeTests(unittest.TestCase):
         self.base = self.git("rev-parse", "HEAD")
 
     def git(self, *args: str, repo: Path | None = None) -> str:
-        result = subprocess.run(
+        # Use ordinary Git to check the fixture independently of GitFanout's environment.
+        result = subprocess.run(  # noqa: S603 - resolved Git binary with test-controlled arguments
             [
-                "git", "-C", str(repo or self.root),
-                "-c", "user.name=GitFanout test", "-c", "user.email=gitfanout@example.invalid",
-                "-c", "commit.gpgsign=false", *args,
+                self.executable,
+                "-C",
+                str(repo if repo is not None else self.root),
+                "-c",
+                "user.name=GitFanout test",
+                "-c",
+                "user.email=gitfanout@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
             ],
             capture_output=True,
             check=True,
@@ -76,12 +125,33 @@ class WorktreeTests(unittest.TestCase):
         self.assertFalse((self.root / ".worktrees").exists())
         self.assertEqual(self.git("branch", "--list", "work/one"), "")
 
+    def test_ambiguous_inputs_cannot_create_checkouts(self) -> None:
+        with self.assertRaisesRegex(worktree.WorktreeError, "sequence of lane names"):
+            worktree.create_many(self.root, "one", self.base)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refused:
+            worktree.main(["create", "one", "--bas", "HEAD", "--repo", str(self.root)])
+        self.assertEqual(refused.exception.code, 2)
+        self.assertFalse((self.root / ".worktrees").exists())
+
+    def test_existing_empty_directory_blocks_the_whole_batch(self) -> None:
+        existing = self.root / ".worktrees" / "two"
+        existing.mkdir(parents=True)
+        with self.assertRaisesRegex(worktree.WorktreeError, "already exists"):
+            worktree.create_many(self.root, ["one", "two"], self.base)
+        self.assertEqual(list(existing.iterdir()), [])
+        self.assertFalse((existing.parent / "one").exists())
+        self.assertEqual(self.git("branch", "--list", "work/*"), "")
+
     def test_reserved_names_and_unsafe_revisions(self) -> None:
         for name in ("con", "aux", "lpt1", "../escape", "-opt", "CAPS", "a" * 81):
             self.assertFalse(worktree.portable_name(name))
         for branch in ("work/NUL.txt", "work/COM¹", "work/conout$/a"):
-            with self.subTest(branch=branch), self.assertRaisesRegex(
-                worktree.WorktreeError, "Windows-reserved",
+            with (
+                self.subTest(branch=branch),
+                self.assertRaisesRegex(
+                    worktree.WorktreeError,
+                    "Windows-reserved",
+                ),
             ):
                 worktree.create(self.root, "valid", "HEAD", branch=branch)
         with self.assertRaisesRegex(worktree.WorktreeError, "--base"):
@@ -130,7 +200,12 @@ class WorktreeTests(unittest.TestCase):
         child = self.root / "host checkout"
         (self.root / ".gitignore").write_text("/host checkout/\n", encoding="utf-8")
         self.git("worktree", "add", "--detach", str(child), self.base)
-        with patch.dict(os.environ, GIT_DIR=str(self.root / ".git"), GIT_WORK_TREE=str(self.root)):
+        with patch.dict(
+            os.environ,
+            GIT_DIR=str(self.root / ".git"),
+            GIT_WORK_TREE=str(self.root),
+            GIT_GLOB_PATHSPECS="1",
+        ):
             result = worktree.verify(self.root, child, self.base, exact=True)
         self.assertIsNone(result["branch"])
         with self.assertRaisesRegex(worktree.WorktreeError, "expected branch"):

@@ -13,17 +13,44 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Final, Literal, TypedDict, TypeGuard
 
-DIRECTORY = ".worktrees"
+DIRECTORY: Final = ".worktrees"
 _SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?")
-_GIT_LOCATION = {
-    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE",
-    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE",
-}
+_COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+_GIT_OVERRIDES = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_SHALLOW_FILE",
+        "GIT_GRAFT_FILE",
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
+    }
+)
 
 
 class WorktreeError(ValueError):
     """A worktree cannot be provisioned or verified without guessing."""
+
+
+class WorktreeSummary(TypedDict, closed=True):
+    """Verified checkout identity returned by create and verify."""
+
+    path: str
+    base: str
+    head: str
+    branch: str | None
+    exact_base: bool
+    lane: str | None
+    lane_root: str | None
 
 
 @dataclass(frozen=True)
@@ -43,6 +70,30 @@ class Worktree:
     prunable: bool = False
     lane: str | None = None
     lane_root: str | None = None
+
+
+def is_commit_id(value: object) -> TypeGuard[str]:
+    """Check the full hexadecimal spelling of a SHA-1 or SHA-256 Git object ID."""
+    return isinstance(value, str) and _COMMIT.fullmatch(value) is not None
+
+
+def _operation_in_progress(admin: Path) -> str | None:
+    """Detect unfinished operations even if the checkout has no uncommitted changes."""
+    for name in (
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+        "BISECT_LOG",
+    ):
+        try:
+            (admin / name).lstat()
+        except FileNotFoundError:
+            continue
+        return name
+    return None
 
 
 def _discover() -> Path:
@@ -72,10 +123,14 @@ def _git_overlay(path: Path) -> dict[str, str]:
 
 
 def _executable() -> str:
-    return "git"
+    # Windows can search the current checkout before the directories on PATH.
+    git = shutil.which("git.exe" if sys.platform == "win32" else "git")
+    if git is None or not Path(git).is_absolute():
+        raise WorktreeError("Git executable must be available on an absolute PATH entry")
+    return git
 
 
-@dataclass
+@dataclass(slots=True)
 class _Hooks:
     discover: Callable[[], Path] = _discover
     lane_fields: Callable[[Path], tuple[str | None, str | None]] = _default_lane
@@ -111,13 +166,14 @@ def _git(
     allowed: tuple[int, ...] = (0,),
     stdin: bytes | None = None,
 ) -> bytes:
-    if bool(os.environ.get("VOS_GIT_DIR")):
+    if os.environ.get("VOS_GIT_DIR", ""):
         raise WorktreeError(
             "unset VOS_GIT_DIR before using worktree commands; each checkout "
             "must resolve its own Git administrative directory"
         )
-    child_env = {key: value for key, value in os.environ.items() if key not in _GIT_LOCATION}
-    done = subprocess.run(
+    # Never inherit a caller's alternate checkout, history or path matching rules.
+    child_env = {key: value for key, value in os.environ.items() if key not in _GIT_OVERRIDES}
+    done = subprocess.run(  # noqa: S603 - trusted Git executable, separate argv, no shell
         [_hooks.git_executable(), "-C", str(root), *args],
         capture_output=True,
         env={
@@ -142,7 +198,7 @@ def _windows_path(value: str) -> Path:
     bridge = shutil.which("wslpath")
     if bridge is None:
         raise WorktreeError(f"cannot resolve this platform's worktree path: {value}")
-    done = subprocess.run(
+    done = subprocess.run(  # noqa: S603 - resolved wslpath binary and a single path argument
         [bridge, "-u", value],
         capture_output=True,
         text=True,
@@ -185,20 +241,27 @@ def registered(root: Path) -> list[Worktree]:
     for block in _git(root, "worktree", "list", "--porcelain", "-z").split(b"\0\0"):
         if not block:
             continue
-        fields = dict(os.fsdecode(part).partition(" ")[::2] for part in block.split(b"\0") if part)
+        fields: dict[str, str] = {}
+        for part in block.split(b"\0"):
+            if not part:
+                continue
+            key, _, value = os.fsdecode(part).partition(" ")
+            if key in fields:
+                raise WorktreeError(f"Git returned a duplicate worktree field: {key}")
+            fields[key] = value
         if "worktree" not in fields:
             raise WorktreeError("Git returned a worktree record without its path")
-        branch = fields.get("branch")
+        branch = fields.get("branch", "").removeprefix("refs/heads/") or None
         where = _path(fields["worktree"])
         lane, lane_root = _hooks.lane_fields(where)
         result.append(
             Worktree(
                 str(where),
                 fields.get("HEAD", ""),
-                branch.removeprefix("refs/heads/") if bool(branch) else None,
-                "bare" in fields,
-                "locked" in fields,
-                "prunable" in fields,
+                branch,
+                bare="bare" in fields,
+                locked="locked" in fields,
+                prunable="prunable" in fields,
                 lane=lane,
                 lane_root=lane_root,
             )
@@ -228,15 +291,18 @@ def primary(root: Path, *, records: list[Worktree] | None = None) -> Path:
 
 def _commit_and_paths(root: Path, revision: str, *options: str) -> tuple[str, tuple[Path, ...]]:
     """Ask Git for the checkout paths and the verified commit in one invocation."""
-    if not revision or revision.startswith("-"):
+    if not revision or revision.startswith("-") or "\0" in revision:
         raise WorktreeError("--base must name a commit revision")
     query = ("rev-parse", "--path-format=absolute")
     raw = _git(root, *query, *options, "--verify", "--end-of-options", f"{revision}^{{commit}}")
-    *paths, commit = raw.removesuffix(b"\n").split(b"\n")
+    *paths, oid = raw.removesuffix(b"\n").split(b"\n")
+    commit = os.fsdecode(oid)
+    if not is_commit_id(commit):
+        raise WorktreeError("Git returned an invalid commit ID")
     if len(paths) != len(options):
         # Git separates paths with LF, which can also be part of a filename.
         paths = [_git(root, *query, option).removesuffix(b"\n") for option in options]
-    return commit.decode("ascii"), tuple(_path(os.fsdecode(path)) for path in paths)
+    return commit, tuple(_path(os.fsdecode(path)) for path in paths)
 
 
 def _commit(root: Path, revision: str) -> str:
@@ -312,7 +378,7 @@ def _verify_details(
     branch: str | None = None,
     exact: bool = False,
     _records: list[Worktree] | None = None,
-) -> tuple[dict[str, str | bool | None], Path]:
+) -> tuple[WorktreeSummary, Path]:
     """Verify a registered dedicated checkout and return ``(summary, admin_dir)``."""
     if not path.is_absolute():
         raise WorktreeError("verification requires the assigned absolute checkout path")
@@ -323,7 +389,11 @@ def _verify_details(
         raise WorktreeError(f"not an available dedicated worktree of this repository: {path}")
     _isolated(path, records)
     head, (actual_root, common_path, admin) = _commit_and_paths(
-        path, "HEAD", "--show-toplevel", "--git-common-dir", "--absolute-git-dir",
+        path,
+        "HEAD",
+        "--show-toplevel",
+        "--git-common-dir",
+        "--absolute-git-dir",
     )
     if actual_root != path:
         raise WorktreeError(f"assigned path is not a checkout root: {path}")
@@ -337,7 +407,9 @@ def _verify_details(
         else (admin / backlink).resolve()
     )
     if linked != path / ".git":
-        raise WorktreeError(f"Git administrative directory points to a different checkout: {linked}")
+        raise WorktreeError(
+            f"Git administrative directory points to a different checkout: {linked}"
+        )
     # A tag may share a branch name. Git's --short would then include a heads/ prefix.
     ref = _git(path, "symbolic-ref", "--quiet", "HEAD", allowed=(0, 1)).decode("utf-8").strip()
     if ref and not ref.startswith("refs/heads/"):
@@ -346,9 +418,7 @@ def _verify_details(
     if matches[0].head != head or matches[0].branch != actual_branch:
         raise WorktreeError(f"worktree HEAD or branch changed during verification: {path}")
     if branch is not None and actual_branch != branch:
-        raise WorktreeError(
-            f"expected branch {branch}, found {actual_branch or 'detached HEAD'}"
-        )
+        raise WorktreeError(f"expected branch {branch}, found {actual_branch or 'detached HEAD'}")
     if head != expected:
         _git(path, "merge-base", "--is-ancestor", expected, head)
     if exact and head != expected:
@@ -376,16 +446,25 @@ def verify(
     branch: str | None = None,
     exact: bool = False,
     records: list[Worktree] | None = None,
-) -> dict[str, str | bool | None]:
+) -> WorktreeSummary:
     """Accept a registered dedicated checkout, including one supplied by an application."""
     return _verify_details(root, path, base, branch=branch, exact=exact, _records=records)[0]
+
+
+def _require_unused(target: Path) -> None:
+    """Only a missing entry is safe. Even dangling links and empty directories count."""
+    try:
+        target.lstat()
+    except FileNotFoundError:
+        return
+    raise WorktreeError(f"worktree path already exists, including an empty directory: {target}")
 
 
 def _create_lanes(
     root: Path,
     specs: Sequence[tuple[str, str | None]],
     base: str,
-) -> list[dict[str, str | bool | None]]:
+) -> list[WorktreeSummary]:
     """Pre-validate every lane before creating any checkout or branch."""
     if not specs:
         raise WorktreeError("provide at least one lane name")
@@ -403,7 +482,9 @@ def _create_lanes(
     owner = _primary_from_records(records)
     worktrees = owner / DIRECTORY
     if worktrees.is_symlink() or worktrees.is_junction() or worktrees.resolve() != worktrees:
-        raise WorktreeError(f"worktree directory must not redirect outside its primary: {worktrees}")
+        raise WorktreeError(
+            f"worktree directory must not redirect outside its primary: {worktrees}"
+        )
     if worktrees.exists() and not worktrees.is_dir():
         raise WorktreeError(f"worktree root is not a directory: {worktrees}")
     if not _checkout_ignored(owner, DIRECTORY):
@@ -415,14 +496,12 @@ def _create_lanes(
         ref.removeprefix("refs/heads/").casefold()
         for ref in os.fsdecode(
             _git(owner, "for-each-ref", "--format=%(refname)", "refs/heads/")
-        ).split("\n") if ref
+        ).split("\n")
+        if ref
     }
     for lane, branch in specs:
         target = worktrees / lane
-        if target.exists() or target.is_symlink() or target.is_junction():
-            raise WorktreeError(
-                f"worktree path already exists, including an empty directory: {target}"
-            )
+        _require_unused(target)
         if any(Path(record.path) == target for record in records):
             raise WorktreeError(f"worktree path is already registered: {target}")
         _isolated(target, records)
@@ -441,8 +520,7 @@ def _create_lanes(
     for target, name in prepared:
         if worktrees.is_symlink() or worktrees.is_junction() or worktrees.resolve() != worktrees:
             raise WorktreeError(f"worktree directory changed before provisioning: {worktrees}")
-        if target.exists() or target.is_symlink() or target.is_junction():
-            raise WorktreeError(f"worktree path changed before provisioning: {target}")
+        _require_unused(target)
         _git(owner, "worktree", "add", "--relative-paths", "-b", name, "--", str(target), expected)
     post_records = registered(owner)
     return [
@@ -464,7 +542,7 @@ def create(
     base: str,
     *,
     branch: str | None = None,
-) -> dict[str, str | bool | None]:
+) -> WorktreeSummary:
     """Create once at an explicit commit; never reuse a path or reset an existing branch."""
     return _create_lanes(root, [(lane, branch)], base)[0]
 
@@ -473,38 +551,55 @@ def create_many(
     root: Path,
     lanes: Sequence[str],
     base: str,
-) -> list[dict[str, str | bool | None]]:
+) -> list[WorktreeSummary]:
     """Check every requested path and branch before creating the worktrees at one base commit."""
+    if isinstance(lanes, str):
+        raise WorktreeError("provide a sequence of lane names instead of a single string")
     return _create_lanes(root, [(lane, None) for lane in lanes], base)
 
 
 def _format_plain(result: Mapping[str, object] | Sequence[Mapping[str, object]]) -> str:
-    if isinstance(result, Sequence):
-        return "\n\n".join(
-            "\n".join(f"{key}: {value}" for key, value in item.items()) for item in result
-        )
-    return "\n".join(f"{key}: {value}" for key, value in result.items())
+    rows = (result,) if isinstance(result, Mapping) else result
+    return "\n\n".join("\n".join(f"{key}: {value}" for key, value in row.items()) for row in rows)
+
+
+class _Arguments(argparse.Namespace):
+    command: Literal["list", "create", "verify"]
+    repo: Path | None
+    json: bool
+    lanes: list[str]
+    base: str
+    branch: str | None
+    path: Path
+    exact: bool
 
 
 def main(argv: list[str] | None = None, *, prog: str = "gitfanout worktree") -> int:
-    parser = argparse.ArgumentParser(prog=prog, suggest_on_error=True, description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog=prog, allow_abbrev=False, suggest_on_error=True, description=__doc__
+    )
     subs = parser.add_subparsers(dest="command", required=True)
     listing = subs.add_parser(
         "list",
+        allow_abbrev=False,
         suggest_on_error=True,
         help="show primary, default directory and registered worktrees",
     )
     creating = subs.add_parser(
         "create",
+        allow_abbrev=False,
         suggest_on_error=True,
         help="provision one or more fresh lanes at an explicit base commit",
     )
     creating.add_argument(
-        "lanes", nargs="+", metavar="lane",
+        "lanes",
+        nargs="+",
+        metavar="lane",
         help="fresh lowercase lane names with optional digits and interior hyphens",
     )
     verifying = subs.add_parser(
         "verify",
+        allow_abbrev=False,
         suggest_on_error=True,
         help="verify an assigned registered checkout",
     )
@@ -523,7 +618,7 @@ def main(argv: list[str] | None = None, *, prog: str = "gitfanout worktree") -> 
             type=Path,
             help="explicit repository checkout (defaults to the current repository)",
         )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(argv, namespace=_Arguments())
     try:
         root = args.repo.resolve() if args.repo is not None else find_root()
         result: Mapping[str, object] | Sequence[Mapping[str, object]]
