@@ -11,12 +11,51 @@ from pathlib import Path
 from unittest.mock import patch
 
 from gitfanout import worktree
-from gitfanout.atomic import write_json
+from gitfanout.atomic import read_json, write_json
 from gitfanout.pin import REPOSITORY, verify
 from scripts import sync as exporter
 
 
 class PinTests(unittest.TestCase):
+    def test_pin_only_writes_and_checks_the_manifest_without_exporting_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp)
+            revision = "a" * 40
+            args = [tmp, "--revision", revision, "--pin-only"]
+            manifest = tools / "gitfanout-pin.json"
+            blobs = {"__init__.py": b"# package", "worktree.py": b"# module"}
+            with patch.object(exporter, "_blobs", return_value=blobs):
+                self.assertEqual(exporter.main(args), 0)
+                self.assertEqual(list(tools.iterdir()), [manifest])
+                self.assertEqual(
+                    read_json(manifest),
+                    {
+                        "repository": REPOSITORY,
+                        "revision": revision,
+                        "files": {
+                            name: hashlib.sha256(data).hexdigest() for name, data in blobs.items()
+                        },
+                    },
+                )
+                self.assertEqual(exporter.main([*args, "--check"]), 0)
+                original = manifest.read_bytes()
+                with self.assertRaisesRegex(ValueError, "pin differs"):
+                    exporter.sync(tools, "b" * 40, check=True, pin_only=True)
+                blobs["extra.py"] = b"# another module"
+                with self.assertRaisesRegex(ValueError, "pin differs"):
+                    exporter.sync(tools, revision, check=True, pin_only=True)
+                self.assertEqual(manifest.read_bytes(), original)
+                self.assertFalse((tools / "gitfanout").exists())
+
+    def test_pin_only_refuses_to_desynchronize_an_existing_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp)
+            with patch.object(exporter, "_blobs", return_value={"__init__.py": b"# package"}):
+                exporter.sync(tools, "1" * 40)
+                with self.assertRaisesRegex(ValueError, "vendored"):
+                    exporter.sync(tools, "2" * 40, pin_only=True)
+                exporter.sync(tools, "1" * 40, check=True)
+
     def test_export_uses_the_package_layout_of_the_pinned_commit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Export the exact Python blobs of a reviewed commit into a consumer's tools directory."""
+"""Pin a reviewed GitFanout commit, optionally exporting its Python modules."""
 
 import argparse
 import hashlib
@@ -49,8 +49,8 @@ def _blobs(revision: str) -> dict[str, bytes]:
     return blobs
 
 
-def sync(tools: Path, revision: str, *, check: bool = False) -> None:
-    """Export or compare a local commit after validating the complete inventory."""
+def sync(tools: Path, revision: str, *, check: bool = False, pin_only: bool = False) -> None:
+    """Write or compare a pin and, unless pin_only is set, its source snapshot."""
     package = tools / "gitfanout"
     manifest = tools / "gitfanout-pin.json"
     if (
@@ -61,6 +61,20 @@ def sync(tools: Path, revision: str, *, check: bool = False) -> None:
     ):
         raise ValueError("expected an existing tools directory and a plain package path")
     blobs = _blobs(revision)
+    pin = {
+        "repository": REPOSITORY,
+        "revision": revision,
+        "files": {name: hashlib.sha256(data).hexdigest() for name, data in blobs.items()},
+    }
+    if pin_only:
+        if package.exists() and any(path.name != "__pycache__" for path in package.iterdir()):
+            raise ValueError("remove the vendored gitfanout package before using --pin-only")
+        if check:
+            if read_json(manifest) != pin:
+                raise ValueError("GitFanout pin differs from the selected commit")
+        else:
+            write_json(manifest, pin)
+        return
     if check:
         verify(tools)
         if read_json(manifest).get("revision") != revision:
@@ -86,14 +100,7 @@ def sync(tools: Path, revision: str, *, check: bool = False) -> None:
             raise ValueError(f"refusing to edit a hardlink: {path}")
     for name, data in blobs.items():
         write_bytes(package / name, data)
-    write_json(
-        manifest,
-        {
-            "repository": REPOSITORY,
-            "revision": revision,
-            "files": {name: hashlib.sha256(data).hexdigest() for name, data in blobs.items()},
-        },
-    )
+    write_json(manifest, pin)
     verify(tools)
 
 
@@ -101,16 +108,20 @@ class _Arguments(argparse.Namespace):
     tools: Path
     revision: str
     check: bool
+    pin_only: bool
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, suggest_on_error=True)
     parser.add_argument("tools", type=Path, help="existing tools directory")
     parser.add_argument("--revision", required=True, help="full local commit ID")
+    parser.add_argument(
+        "--pin-only", action="store_true", help="use only gitfanout-pin.json, without a source copy"
+    )
     parser.add_argument("--check", action="store_true", help="compare without writing files")
     args = parser.parse_args(argv, namespace=_Arguments())
     try:
-        sync(args.tools.resolve(), args.revision, check=args.check)
+        sync(args.tools.resolve(), args.revision, check=args.check, pin_only=args.pin_only)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"sync failed: {exc}", file=sys.stderr)
         return 1
