@@ -86,7 +86,7 @@ class _Arguments(argparse.Namespace):
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, suggest_on_error=True)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("tools", type=Path, help="existing tools directory")
     parser.add_argument("--revision", required=True, help="full local commit ID")
     parser.add_argument(

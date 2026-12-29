@@ -11,12 +11,12 @@ import json
 import ntpath
 import os
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Final, cast
+lazy import shutil
+lazy import subprocess
+lazy import tempfile
 
 REPOSITORY: Final = "https://github.com/symbiogenesis/GitFanout"
 

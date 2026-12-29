@@ -3,6 +3,7 @@
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,6 +20,23 @@ from gitfanout.manager import Batch, Manager, _exclusive
 
 
 class CommandLine(unittest.TestCase):
+    def test_worktree_help_skips_batch_imports(self) -> None:
+        program = """
+import runpy, sys
+sys.path.insert(0, sys.argv[1])
+for module in ('gitfanout.manager', 'gitfanout.retire', 'gitfanout.atomic'):
+    sys.modules[module] = None
+sys.argv = ['gitfanout', 'worktree', '--help']
+runpy.run_module('gitfanout', run_name='__main__')
+"""
+        result = subprocess.run(  # noqa: S603 - this interpreter and checkout
+            [sys.executable, "-ISB", "-c", program, Path(worktree.__file__).parents[1]],
+            capture_output=True,
+            check=True,
+            timeout=60,
+        )
+        self.assertIn(b"gitfanout worktree", result.stdout)
+
     def test_reject_ambiguous_options_and_empty_check_before_git(self) -> None:
         with patch.object(worktree, "find_root") as discover, redirect_stderr(StringIO()):
             for args in (["init", "demo", "--work", "x"], ["finish", "demo", "--mes", "x"]):
@@ -313,6 +331,14 @@ class Integration(unittest.TestCase):
         self.batch.write_text('{"version": 1,' + journal[1:], encoding="utf-8")
         self.assertIn("duplicate JSON key", self.invoke("finish", "demo", expected=1))
         self.assertTrue(self.lane.exists())
+
+    def test_detached_retirement_requires_an_explicit_null_branch(self) -> None:
+        worktree._git(self.lane, "switch", "--detach")
+        self.invoke("complete", "demo", "--host-worktree", str(self.lane))
+        state = json.loads(self.invoke("status", "demo", "--json"))
+        self.assertIsNone(state["retired"][str(self.lane)].pop("branch"))
+        write_json(self.batch, state)
+        self.assertIn("invalid retirement result", self.invoke("status", "demo", expected=1))
 
     def test_inconsistent_retirement_cannot_skip_a_worker(self) -> None:
         self.invoke("init", "demo", "--worktree", str(self.lane))
