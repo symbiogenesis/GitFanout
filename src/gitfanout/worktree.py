@@ -12,6 +12,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
+from itertools import batched
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Final, Literal, TypedDict, TypeGuard
 
@@ -335,6 +336,10 @@ def _branch(root: Path, branch: str) -> None:
 
 
 def _checkout_ignored(root: Path, relative: str) -> bool:
+    return relative in _ignored_directories(root, [relative])
+
+
+def _ignored_directories(root: Path, relatives: list[str]) -> set[str]:
     """Only a checkout's effective .gitignore rule travels with its sources."""
     ignored = _git(
         root,
@@ -344,41 +349,54 @@ def _checkout_ignored(root: Path, relative: str) -> bool:
         "--stdin",
         "-z",
         allowed=(0, 1),
-        stdin=os.fsencode(f"{relative}/") + b"\0",
+        stdin=b"".join(os.fsencode(f"{relative}/") + b"\0" for relative in relatives),
     )
-    if not ignored:
-        return False
     fields = ignored.split(b"\0")
-    if len(fields) != 5 or fields[-1]:
+    if fields.pop() or len(fields) % 4:
         raise WorktreeError("Git returned a malformed ignore match")
-    source = (root / os.fsdecode(fields[0])).resolve()
-    target = root / relative
-    return (
-        source.name == ".gitignore"
-        and source.is_relative_to(root)
-        and target != source.parent
-        and target.is_relative_to(source.parent)
-        and not fields[2].startswith(b"!")
-    )
+    matches: set[str] = set()
+    for raw_source, _, pattern, raw_target in batched(fields, 4, strict=True):
+        source = (root / os.fsdecode(raw_source)).resolve()
+        relative = os.fsdecode(raw_target).removesuffix("/")
+        target = root / relative
+        if (
+            source.name == ".gitignore"
+            and source.is_relative_to(root)
+            and target != source.parent
+            and target.is_relative_to(source.parent)
+            and not pattern.startswith(b"!")
+        ):
+            matches.add(relative)
+    return matches
 
 
-def _isolated(path: Path, records: list[Worktree]) -> None:
-    """Every enclosing checkout must exclude this worktree from its own corpus."""
+def _isolated(paths: Sequence[Path], records: list[Worktree]) -> None:
+    """Check each enclosing checkout's index and ignore rules for all its destinations."""
     for record in records:
         ancestor = Path(record.path)
-        if ancestor == path or not path.is_relative_to(ancestor):
+        relatives = [
+            path.relative_to(ancestor).as_posix()
+            for path in paths
+            if ancestor != path and path.is_relative_to(ancestor)
+        ]
+        if not relatives:
             continue
-        relative = path.relative_to(ancestor).as_posix()
-        if _git(ancestor, "--literal-pathspecs", "ls-files", "-z", "--", relative):
-            raise WorktreeError(
-                f"ancestor checkout {ancestor} tracks entries at or beneath "
-                f"{relative}; choose a destination outside its tracked corpus"
-            )
-        if not _checkout_ignored(ancestor, relative):
-            raise WorktreeError(
-                f"ancestor checkout {ancestor} must ignore /{relative}/ in "
-                "its .gitignore before this worktree can be used"
-            )
+        # Bound the command line even with 80-character lane names on Windows.
+        for group in batched(relatives, 128, strict=False):
+            tracked = _git(ancestor, "--literal-pathspecs", "ls-files", "-z", "--", *group)
+            if tracked:
+                first = os.fsdecode(tracked.partition(b"\0")[0])
+                raise WorktreeError(
+                    f"ancestor checkout {ancestor} tracks entries including "
+                    f"{first}; choose a destination outside its tracked corpus"
+                )
+        ignored = _ignored_directories(ancestor, relatives)
+        for relative in relatives:
+            if relative not in ignored:
+                raise WorktreeError(
+                    f"ancestor checkout {ancestor} must ignore /{relative}/ in "
+                    "its .gitignore before this worktree can be used"
+                )
 
 
 def _verify_details(
@@ -398,7 +416,7 @@ def _verify_details(
     matches = [record for record in records[1:] if Path(record.path) == path]
     if len(matches) != 1 or matches[0].bare:
         raise WorktreeError(f"not an available dedicated worktree of this repository: {path}")
-    _isolated(path, records)
+    _isolated([path], records)
     head, (actual_root, common_path, admin) = _commit_and_paths(
         path,
         "HEAD",
@@ -517,9 +535,10 @@ def _plan_lanes(
         _require_unused(target)
         if any(Path(record.path) == target for record in records):
             raise WorktreeError(f"worktree path is already registered: {target}")
-        _isolated(target, records)
         name = branch if branch is not None else f"work/{lane}"
-        _branch(owner, name)
+        # The fixed prefix and portable lane alphabet already form a valid Git ref.
+        if branch is not None:
+            _branch(owner, name)
         key = name.casefold()
         if key in branches:
             raise WorktreeError(f"branch already exists; choose a fresh branch: {name}")
@@ -527,6 +546,7 @@ def _plan_lanes(
             raise WorktreeError(f"branch namespace conflict; choose a fresh branch: {name}")
         branches.add(key)
         prepared.append((target, name))
+    _isolated([target for target, _ in prepared], records)
     return owner, _commit(root, base), prepared
 
 
