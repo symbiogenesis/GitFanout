@@ -110,8 +110,8 @@ source snapshots for offline bootstrap. To export a reviewed commit into an
 existing tools directory, use the following commands from this checkout.
 
 ```console
-python sync.py <tools-directory> --revision <full-commit-id>
-python sync.py <tools-directory> --revision <full-commit-id> --check
+python scripts/sync.py <tools-directory> --revision <full-commit-id>
+python scripts/sync.py <tools-directory> --revision <full-commit-id> --check
 ```
 
 Commit `gitfanout/` and `gitfanout-pin.json` together. The offline

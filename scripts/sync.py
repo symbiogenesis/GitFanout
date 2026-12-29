@@ -5,15 +5,21 @@ import argparse
 import hashlib
 import re
 import subprocess
+import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+if __name__ == "__main__":
+    # Use this checkout's helpers even without an installed package.
+    sys.path.insert(0, str(ROOT))
 
 from gitfanout.atomic import write_json
 from gitfanout.pin import REPOSITORY, verify
 
 
 def git(*args: str) -> bytes:
-    return subprocess.check_output(["git", "--no-replace-objects", *args],
-                                   cwd=Path(__file__).resolve().parent)
+    return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=ROOT)
 
 
 def sync(tools: Path, revision: str, *, check: bool = False) -> None:
