@@ -17,6 +17,18 @@ from gitfanout.atomic import read_json, write_json
 from gitfanout.manager import Batch, Manager, _exclusive
 
 
+class CommandLine(unittest.TestCase):
+    def test_reject_ambiguous_options_and_empty_check_before_git(self) -> None:
+        with patch.object(worktree, "find_root") as discover, redirect_stderr(StringIO()):
+            for args in (["init", "demo", "--work", "x"], ["finish", "demo", "--mes", "x"]):
+                with self.subTest(args=args), self.assertRaises(SystemExit) as raised:
+                    main(args)
+                self.assertEqual(raised.exception.code, 2)
+            self.assertEqual(main(["complete", "demo", "--check", ""]), 2)
+            self.assertEqual(main(["complete", "demo", "--check", "a\0b"]), 2)
+            discover.assert_not_called()
+
+
 class Integration(unittest.TestCase):
     @override
     def setUp(self) -> None:
@@ -96,6 +108,20 @@ class Integration(unittest.TestCase):
         state["policy"] = "another-client"
         self.batch.write_text(json.dumps(state), encoding="utf-8")
         self.assertIn("different validation policy", self.invoke("finish", "demo", expected=1))
+        self.assertTrue(self.lane.exists())
+
+    def test_invalid_resume_arguments_leave_pending_merges_untouched(self) -> None:
+        check = ["--check", sys.executable, "-c", "pass"]
+        self.invoke("init", "demo", "--worktree", str(self.lane), *check)
+        original = self.batch.read_bytes()
+        base = self.git("rev-parse", "HEAD")
+        self.assertIn("original --check", self.invoke("finish", "demo", expected=1))
+        self.assertIn(
+            "--path and --message",
+            self.invoke("finish", "demo", "--path", "worker", *check, expected=1),
+        )
+        self.assertEqual(self.batch.read_bytes(), original)
+        self.assertEqual(self.git("rev-parse", "HEAD"), base)
         self.assertTrue(self.lane.exists())
 
     def test_staging_scope_and_deletion(self) -> None:

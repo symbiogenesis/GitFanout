@@ -12,7 +12,7 @@ import sys
 from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
-from typing import NotRequired, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 
 from . import retire, worktree
 from .atomic import read_json, write_json
@@ -22,6 +22,18 @@ _STATUSES = frozenset({"initialized", "integrating", "integrated", "retiring", "
 
 class FanoutError(ValueError):
     """A batch cannot continue safely."""
+
+
+class BatchArgs(argparse.Namespace):
+    """Command arguments. Worker and edit options belong to the relevant subcommands."""
+
+    command: Literal["init", "integrate", "complete", "finish", "status"]
+    batch: str
+    worktree: list[Path]
+    host_worktree: list[Path]
+    defer: list[str]
+    path: list[str]
+    message: str | None
 
 
 class Batch(TypedDict):
@@ -165,6 +177,11 @@ def _digest(target: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _check_edits(paths: list[str], message: str | None) -> None:
+    if bool(paths) != (message is not None) or (message is not None and not message.strip()):
+        raise FanoutError("--path and --message must be supplied together")
+
+
 def _validate_workers(root: Path, value: dict[str, object]) -> None:
     lanes = value.get("lanes")
     if not isinstance(lanes, list):
@@ -210,7 +227,7 @@ class Manager[B: Batch]:
     def add_options(self, parser: argparse.ArgumentParser) -> None:
         """Extend the init and complete parsers."""
 
-    def options(self, root: Path, args: argparse.Namespace, /) -> dict[str, object]:
+    def options(self, root: Path, args: BatchArgs, /) -> dict[str, object]:
         """Return the project fields to persist at initialization."""
         del root, args
         return {}
@@ -263,7 +280,7 @@ class Manager[B: Batch]:
         self.validate_options(state)
         return state
 
-    def initialize(self, root: Path, args: argparse.Namespace, *, allow_dirty: bool = False) -> B:
+    def initialize(self, root: Path, args: BatchArgs, *, allow_dirty: bool = False) -> B:
         if _git(root, "symbolic-ref", "HEAD") != "refs/heads/main":
             raise ValueError(
                 "initialize completion on main; select the worktree as a worker to merge and retire"
@@ -333,8 +350,7 @@ class Manager[B: Batch]:
         self, root: Path, paths: list[str], message: str | None, *, require_clean: bool = True
     ) -> None:
         """Preview and commit only the requested paths after project repair."""
-        if bool(paths) != bool(message):
-            raise ValueError("--path and --message must be supplied together")
+        _check_edits(paths, message)
         normalized: list[str] = []
         _no_git_op(root)
         if paths:
@@ -412,14 +428,14 @@ class Manager[B: Batch]:
                     f"{err}\nInspect diffs and commit by path before rerunning fanout finish."
                 ) from err
 
-    def settle(self, root: Path, state: B, path: Path, args: argparse.Namespace) -> str:
+    def settle(self, root: Path, state: B, path: Path, args: BatchArgs) -> str:
         if path != root / "out" / "fanout" / state["batch"] / "state.json":
             raise FanoutError("unexpected batch path")
         head = _git(root, "rev-parse", "HEAD")
         if (
             state["status"] == "retiring"
             and not args.path
-            and not args.message
+            and args.message is None
             and state.get("revision") == state.get("validated_revision") == head
         ):
             _clean(root)
@@ -429,7 +445,8 @@ class Manager[B: Batch]:
         self.validate(root, state)
         return revision
 
-    def finish(self, root: Path, state: B, path: Path, args: argparse.Namespace) -> bool:
+    def finish(self, root: Path, state: B, path: Path, args: BatchArgs) -> bool:
+        _check_edits(args.path, args.message)
         if state["status"] in {"complete", "retiring"}:
             _checkout(root, state)
         else:
@@ -466,10 +483,9 @@ class Manager[B: Batch]:
         _save(path, state)
         return True
 
-    def complete(self, root: Path, args: argparse.Namespace, path: Path) -> B:
+    def complete(self, root: Path, args: BatchArgs, path: Path) -> B:
         """Initialize, integrate, repair, run scoped preparation and retire in one command."""
-        if bool(args.path) != bool(args.message):
-            raise ValueError("--path and --message must be supplied together")
+        _check_edits(args.path, args.message)
         if args.path and (args.worktree or args.host_worktree):
             raise ValueError(
                 "--path and --message cannot be combined with worker lanes in complete; "
@@ -513,25 +529,25 @@ class Manager[B: Batch]:
         prog: str = "gitfanout",
         resume: str = "-m gitfanout",
     ) -> int:
-        parser = argparse.ArgumentParser(suggest_on_error=True, prog=prog, description=__doc__)
+        parser = argparse.ArgumentParser(allow_abbrev=False, prog=prog, description=__doc__)
         subs = parser.add_subparsers(dest="command", required=True)
         init = subs.add_parser(
             "init",
-            suggest_on_error=True,
+            allow_abbrev=False,
             help="record completed worker handoffs and batch ownership",
         )
         self._add_init_args(init)
         joining = subs.add_parser(
             "integrate",
-            suggest_on_error=True,
+            allow_abbrev=False,
             help="merge recorded worker commits, stopping on conflicts",
         )
         finishing = subs.add_parser(
-            "finish", suggest_on_error=True, help="repair, validate and retire"
+            "finish", allow_abbrev=False, help="repair, validate and retire"
         )
         completing = subs.add_parser(
             "complete",
-            suggest_on_error=True,
+            allow_abbrev=False,
             help="init, integrate and finish a batch in one command",
         )
         self._add_init_args(completing)
@@ -548,12 +564,10 @@ class Manager[B: Batch]:
                 metavar="TEXT",
                 help="commit message for explicitly selected --path files",
             )
-        status = subs.add_parser(
-            "status", suggest_on_error=True, help="read only the local journal"
-        )
+        status = subs.add_parser("status", allow_abbrev=False, help="read only the local journal")
         for sub in (init, joining, finishing, completing, status):
             sub.add_argument("batch", help="name of the local integration batch")
-        args = parser.parse_args(argv)
+        args = parser.parse_args(argv, namespace=BatchArgs())
         path: Path | None = None
         try:
             root = find_root().resolve()
