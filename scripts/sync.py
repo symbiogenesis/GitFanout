@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 if __name__ == "__main__":
     # Use this checkout's helpers even without an installed package.
-    sys.path.insert(0, str(ROOT))
+    sys.path.insert(0, str(ROOT / "src"))
 
 from gitfanout.atomic import write_json
 from gitfanout.pin import REPOSITORY, verify

@@ -12,8 +12,8 @@ these worktrees. GitFanout uses Git's relative worktree links so a Windows
 checkout can also be read from WSL. The runtime uses the Python standard
 library and the Git executable.
 
-Install from a checkout with `python -m pip install .` or run
-`python -m gitfanout` from the source tree. On Linux use `python3`.
+Install from a checkout with `python -m pip install .`. You can then run
+`gitfanout` or `python -m gitfanout` from any directory. On Linux use `python3`.
 In the repository you want to manage, commit these entries to the root
 `.gitignore` before creating workers.
 
@@ -96,12 +96,12 @@ manual action.
 
 ## Project integrations
 
-Subclass [Manager](gitfanout/manager.py) to supply project-specific options,
+Subclass [Manager](src/gitfanout/manager.py) to supply project-specific options,
 repair and validation. Choose a unique `policy` string for the journal.
-The [worktree](gitfanout/worktree.py) and [retirement](gitfanout/retire.py)
+The [worktree](src/gitfanout/worktree.py) and [retirement](src/gitfanout/retire.py)
 modules accept process-wide configuration at startup for checkout discovery,
 external build directories and guest retention. Use one configuration per
-process. [Native retention](gitfanout/native.py) takes nonblocking locks and
+process. [Native retention](src/gitfanout/native.py) takes nonblocking locks and
 checks their identities again before moving guest outputs.
 
 [FreeHold](https://github.com/symbiogenesis/FreeHold) and
@@ -114,17 +114,28 @@ python scripts/sync.py <tools-directory> --revision <full-commit-id>
 python scripts/sync.py <tools-directory> --revision <full-commit-id> --check
 ```
 
-Commit `gitfanout/` and `gitfanout-pin.json` together. The offline
+The script works without an installation and accepts commits from before
+the move to `src/gitfanout/`. In the consumer's tools directory, commit
+`gitfanout/` and `gitfanout-pin.json` together. The offline
 `gitfanout.pin.verify` checks file membership and hashes. Use `--check`
 with a trusted local clone to compare the snapshot to the selected Git blobs.
 Preserve [LICENSE](LICENSE) and [NOTICE](NOTICE) when redistributing.
 
 ## Development
 
-Run `python -B -m unittest discover -s tests -v` from the root. Tests use
-temporary repositories and exercise real merges, failure recovery, output
-retention and branch removal. Run on Windows and Linux to exercise both
-locking implementations.
+The Python package lives in `src/gitfanout/`. From the repository root,
+install it in editable mode in a virtual environment and run the tests.
+
+```console
+python -m pip install -e .
+python -B -m unittest discover -s tests -v
+```
+
+To run the tests or `python -m gitfanout` without installing, set
+`PYTHONPATH` to the absolute path of this checkout's `src/` directory.
+Tests use temporary repositories and exercise real merges, failure recovery,
+output retention and branch removal. Run on Windows and Linux to exercise
+both locking implementations.
 
 GitFanout is licensed under [Apache 2.0](LICENSE). See [NOTICE](NOTICE)
 for attribution.
