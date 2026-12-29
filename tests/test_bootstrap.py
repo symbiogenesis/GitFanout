@@ -67,20 +67,31 @@ class BootstrapTests(unittest.TestCase):
 import runpy, sys
 from pathlib import Path
 loader = runpy.run_path(sys.argv[1])
-root, source = map(Path, sys.argv[2:])
-loader['prepare'](root, source, activate=True)
+root, *sources = map(Path, sys.argv[2:])
+loader['prepare'](root, *sources, activate=True)
 from gitfanout import api
-print(api.value)
+print(api.value, 'subprocess' in sys.modules)
 """
-        result = subprocess.run(  # noqa: S603 - fixed program using this interpreter
-            [sys.executable, "-ISB", "-c", program, bootstrap.__file__, self.root, repo],
-            capture_output=True,
-            check=True,
-            timeout=60,
-            env={**os.environ, "GIT_DIR": str(self.root / "wrong")},
-        )
-        self.assertEqual(result.stdout.strip(), b"42")
-        bootstrap.verify(self.root)
+        # The second interpreter reuses the cache without loading the Git subprocess machinery.
+        for sources, expected in (([repo], b"42 True"), ([], b"42 False")):
+            with self.subTest(sources=sources):
+                result = subprocess.run(  # noqa: S603 - fixed program using this interpreter
+                    [
+                        sys.executable,
+                        "-ISB",
+                        "-c",
+                        program,
+                        bootstrap.__file__,
+                        self.root,
+                        *sources,
+                    ],
+                    capture_output=True,
+                    check=True,
+                    timeout=60,
+                    env={**os.environ, "GIT_DIR": str(self.root / "wrong")},
+                )
+                self.assertEqual(result.stdout.strip(), expected)
+                bootstrap.verify(self.root)
 
     def test_offline_reuse_and_tamper_refusal(self) -> None:
         with self.assertRaisesRegex(ValueError, "missing"):
