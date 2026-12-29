@@ -5,18 +5,18 @@
 import argparse
 import hashlib
 import json
-import re
+import os
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Generator
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
 from . import retire, worktree
 from .atomic import read_json, write_json
 
-_COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _STATUSES = frozenset({"initialized", "integrating", "integrated", "retiring", "complete"})
 
 
@@ -41,15 +41,12 @@ class Batch(TypedDict):
 
 
 def _git(root: Path, *args: str) -> str:
-    return worktree._git(root, *args).decode("utf-8").strip()
+    return worktree._git(root, *args).decode("utf-8").removesuffix("\n")
 
 
 def _dirty_git_op(root: Path) -> str | None:
     admin = Path(_git(root, "rev-parse", "--absolute-git-dir"))
-    for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"):
-        if (admin / name).exists():
-            return name
-    return None
+    return worktree._operation_in_progress(admin)
 
 
 def _no_git_op(root: Path) -> None:
@@ -57,13 +54,16 @@ def _no_git_op(root: Path) -> None:
         raise ValueError(f"finish or abort the existing Git operation first: {name}")
 
 
+def _status(root: Path) -> str:
+    return _git(root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+
+
 def _is_clean(root: Path) -> bool:
-    return not _git(root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none") and _dirty_git_op(root) is None
+    return not _status(root) and _dirty_git_op(root) is None
 
 
 def _clean(root: Path) -> None:
-    status = _git(root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
-    if status:
+    if status := _status(root):
         raise ValueError(f"checkout has uncommitted inputs: {root}\n{status}")
     _no_git_op(root)
 
@@ -75,9 +75,9 @@ def _location(root: Path, name: str) -> Path:
     for part in (root / "out", root / "out" / "fanout", target):
         if part.is_symlink() or part.is_junction() or part.resolve() != part:
             raise ValueError(f"batch directory must not redirect: {part}")
-    if not worktree._git(root, "check-ignore", "--no-index", "--", "out/fanout/", allowed=(0, 1)):
-        raise ValueError("out/fanout must be ignored before recording a batch")
-    if worktree._git(root, "ls-files", "-z", "--", "out/fanout/"):
+    if not worktree._checkout_ignored(root, "out/fanout"):
+        raise ValueError("out/fanout must be ignored by this checkout's .gitignore")
+    if worktree._git(root, "--literal-pathspecs", "ls-files", "-z", "--", "out/fanout/"):
         raise ValueError("batch storage contains tracked files")
     return target
 
@@ -88,38 +88,44 @@ def _exclusive(root: Path) -> Generator[None]:
     directory = _location(root, "lock").parent
     directory.mkdir(parents=True, exist_ok=True)
     lock = directory / ".lock"
-    if lock.is_symlink() or lock.is_junction() or lock.resolve() != lock:
-        raise ValueError(f"integration lock must not redirect: {lock}")
-    with lock.open("a+b") as stream:
+    try:
+        entry = lock.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1 or lock.resolve() != lock:
+            raise FanoutError(f"integration lock must be a plain, unshared file: {lock}")
+    with lock.open("a+b") as stream, ExitStack() as release:
+        fd = stream.fileno()
+        opened = os.fstat(fd)
+        if opened.st_nlink != 1 or not os.path.samestat(opened, lock.lstat()):
+            raise FanoutError("integration lock changed while opening")
         if stream.tell() == 0:
             stream.write(b"0")
             stream.flush()
         stream.seek(0)
-        if sys.platform == "win32":
-            import msvcrt
-
-            try:
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError as err:
-                raise ValueError("another fanout command owns this integration checkout") from err
-        else:
-            import fcntl
-
-            try:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError as err:
-                raise ValueError("another fanout command owns this integration checkout") from err
         try:
-            yield
-        finally:
             if sys.platform == "win32":
-                stream.seek(0)
-                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+                import msvcrt
+
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                release.callback(msvcrt.locking, fd, msvcrt.LK_UNLCK, 1)
             else:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                release.callback(fcntl.flock, fd, fcntl.LOCK_UN)
+        except OSError as err:
+            raise FanoutError("another fanout command owns this integration checkout") from err
+        if not os.path.samestat(opened, lock.lstat()):
+            raise FanoutError("integration lock changed while acquiring it")
+        yield
 
 
 def _save(path: Path, state: Batch) -> None:
+    # A merge, repair or project check can change the storage path or its ignore rules.
+    if path != _location(Path(state["root"]), state["batch"]) / "state.json":
+        raise FanoutError("unexpected batch path")
     write_json(path, state)
 
 
@@ -144,8 +150,7 @@ def _changed_paths(root: Path, base: str, revision: str) -> list[str]:
     if base == revision:
         return []
     raw = worktree._git(root, "diff", "--name-only", "-z", "--no-renames", base, revision, "--")
-    paths = sorted(set(raw.decode("utf-8").removesuffix("\0").split("\0")))
-    return [] if paths == [""] else paths
+    return sorted({os.fsdecode(name) for name in raw.split(b"\0") if name})
 
 
 def _settled(root: Path, state: Batch, revision: str) -> None:
@@ -158,6 +163,41 @@ def _settled(root: Path, state: Batch, revision: str) -> None:
 def _digest(target: Path) -> str:
     with target.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _validate_workers(root: Path, value: dict[str, object]) -> None:
+    lanes = value.get("lanes")
+    if not isinstance(lanes, list):
+        raise FanoutError("invalid batch lanes")
+    records = [retire.validate_record(lane) for lane in lanes]
+    paths = {Path(record.path) for record in records}
+    if len(paths) != len(records) or root in paths:
+        raise FanoutError("duplicate or self-referential worker")
+
+    retired = value.get("retired")
+    if not isinstance(retired, dict) or (
+        retired and value["status"] not in {"retiring", "complete"}
+    ):
+        raise FanoutError("invalid retirement journal")
+    by_path = {record.path: record for record in records}
+    if not retired.keys() <= by_path.keys():
+        raise FanoutError("retirement journal refers to an unknown worker")
+    if value["status"] == "complete" and retired.keys() != by_path.keys():
+        raise FanoutError("completed batch has unfinished workers")
+    for path, record in by_path.items():
+        if path not in retired:
+            continue
+        result = retired.get(path)
+        expected = "retired" if record.owned else "retained-host-managed"
+        if (
+            not isinstance(result, dict)
+            or result.get("status") != expected
+            or result.get("path") != path
+            or "branch" not in result
+            or result.get("branch") != record.branch
+            or (record.owned and not worktree.is_commit_id(result.get("revision")))
+        ):
+            raise FanoutError(f"invalid retirement result for {path}")
 
 
 class Manager[B: Batch]:
@@ -188,36 +228,37 @@ class Manager[B: Batch]:
         return state.get("revision")
 
     def _load(self, path: Path, root: Path) -> B:
-        value = read_json(path)
+        return self._validated(read_json(path), path, root)
+
+    def _validated(self, value: dict[str, object], path: Path, root: Path) -> B:
+        """Check new and persisted batches at the same boundary before use."""
         if type(value.get("version")) is not int or value["version"] != 1:
             raise ValueError("unsupported fanout journal")
         if value.get("root") != str(root) or value.get("batch") != path.parent.name:
             raise ValueError("journal belongs to a different integration checkout or batch")
         if value.get("policy", None if self.policy == "gitfanout" else self.policy) != self.policy:
             raise ValueError("journal belongs to a different validation policy")
-        for key in ("base", "branch", "status"):
-            if not isinstance(value.get(key), str) or not value[key]:
-                raise ValueError(f"invalid batch {key}")
-        if value["status"] not in _STATUSES | self.legacy_statuses:
-            raise ValueError(f"invalid batch status: {value['status']}")
-        for key in ("base", "revision", "validated_revision"):
-            token = value.get(key)
-            if key in value and (not isinstance(token, str) or not _COMMIT.fullmatch(token)):
+        if not worktree.is_commit_id(value.get("base")):
+            raise FanoutError("invalid local base")
+        if value.get("branch") != "main":
+            raise FanoutError("invalid batch branch")
+        status = value.get("status")
+        if not isinstance(status, str) or status not in _STATUSES | self.legacy_statuses:
+            raise FanoutError("invalid batch status")
+        for key in ("revision", "validated_revision"):
+            if key in value and not worktree.is_commit_id(value[key]):
                 raise ValueError(f"invalid local {key}")
+        if (
+            self.policy == "gitfanout"
+            and status in {"retiring", "complete"}
+            and ("revision" not in value or value["revision"] != value.get("validated_revision"))
+        ):
+            raise FanoutError("missing or inconsistent validated revision")
         for key in ("deferred", "changed_paths"):
             items = value.get(key, [] if key == "changed_paths" else None)
             if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
                 raise ValueError(f"invalid batch {key} list")
-        lanes = value.get("lanes")
-        if not isinstance(lanes, list):
-            raise FanoutError("invalid batch lanes")
-        paths = [retire.validate_record(lane).path for lane in lanes]
-        if len(set(paths)) != len(paths) or str(root) in paths:
-            raise FanoutError("duplicate or self-referential worker")
-        retired = value.get("retired")
-        if (not isinstance(retired, dict) or not set(retired).issubset(paths)
-                or (retired and value["status"] not in {"retiring", "complete"})):
-            raise FanoutError("invalid retirement journal")
+        _validate_workers(root, value)
         state = cast("B", value)
         self.validate_options(state)
         return state
@@ -228,10 +269,13 @@ class Manager[B: Batch]:
                 "initialize completion on main; select the worktree as a worker to merge and retire"
             )
         path = _location(root, args.batch) / "state.json"
-        if path.exists() or path.is_symlink():
+        if retire._lexists(path):
             raise ValueError(f"batch already exists: {path}")
         extras = self.options(root, args)
-        _no_git_op(root) if allow_dirty else _clean(root)
+        if allow_dirty:
+            _no_git_op(root)
+        else:
+            _clean(root)
         paths = [*args.worktree, *args.host_worktree]
         if len({worker.resolve() for worker in paths}) != len(paths):
             raise ValueError("a worktree may appear only once in a batch")
@@ -251,15 +295,14 @@ class Manager[B: Batch]:
             "version": 1,
             "batch": args.batch,
             "root": str(root),
-            "base": _git(root, "rev-parse", "HEAD"),
+            "base": worktree._commit(root, "HEAD"),
             "branch": "main",
             "deferred": list(args.defer),
             "lanes": lanes,
             "retired": {},
             "status": "initialized",
         }
-        state = cast("B", fields)
-        self.validate_options(state)
+        state = self._validated(fields, path, root)
         _save(path, state)
         return state
 
@@ -286,7 +329,9 @@ class Manager[B: Batch]:
         state["status"] = "integrated"
         _save(path, state)
 
-    def _prepare(self, root: Path, paths: list[str], message: str | None, *, require_clean: bool = True) -> None:
+    def _prepare(
+        self, root: Path, paths: list[str], message: str | None, *, require_clean: bool = True
+    ) -> None:
         """Preview and commit only the requested paths after project repair."""
         if bool(paths) != bool(message):
             raise ValueError("--path and --message must be supplied together")
@@ -294,13 +339,23 @@ class Manager[B: Batch]:
         _no_git_op(root)
         if paths:
             if _git(root, "diff", "--cached", "--name-only"):
-                raise ValueError("index already contains staged changes; commit or unstage them first")
+                raise ValueError(
+                    "index already contains staged changes; commit or unstage them first"
+                )
             for relative in paths:
                 target = root / relative
-                if (Path(relative).anchor or ".." in Path(relative).parts or target.resolve() != target
-                        or not target.is_relative_to(root)
-                        or target.is_dir() or target.is_symlink() or target.is_junction()):
-                    raise ValueError(f"--path must name an individual file inside this checkout: {relative}")
+                if (
+                    Path(relative).anchor
+                    or ".." in Path(relative).parts
+                    or target.resolve() != target
+                    or not target.is_relative_to(root)
+                    or target.is_dir()
+                    or target.is_symlink()
+                    or target.is_junction()
+                ):
+                    raise ValueError(
+                        f"--path must name an individual file inside this checkout: {relative}"
+                    )
                 normalized.append(target.relative_to(root).as_posix())
             print(_git(root, "status", "--short", "--untracked-files=all"), flush=True)
             for relative in normalized:
@@ -310,8 +365,11 @@ class Manager[B: Batch]:
                     try:
                         preview = target.read_text(encoding="utf-8")
                     except UnicodeDecodeError:
-                        print(f"new binary file: {relative} ({target.stat().st_size} bytes; "
-                              f"SHA-256 {_digest(target)})", flush=True)
+                        print(
+                            f"new binary file: {relative} ({target.stat().st_size} bytes; "
+                            f"SHA-256 {_digest(target)})",
+                            flush=True,
+                        )
                     else:
                         print(f"new file: {relative}\n{preview}", flush=True)
             _git(root, "--literal-pathspecs", "add", "--", *normalized)
@@ -321,28 +379,49 @@ class Manager[B: Batch]:
             for relative in normalized:
                 print(_git(root, "--literal-pathspecs", "diff", "--", relative), flush=True)
             # Already staged deletions are absent from both the index and working tree.
-            refresh = [name for name in normalized if (root / name).exists()
-                       or _git(root, "--literal-pathspecs", "ls-files", "--", name)]
+            refresh = [
+                name
+                for name in normalized
+                if (root / name).exists()
+                or _git(root, "--literal-pathspecs", "ls-files", "--", name)
+            ]
             if refresh:
                 _git(root, "--literal-pathspecs", "add", "--", *refresh)
             if _git(root, "diff", "--cached", "--name-only"):
-                staged = set(worktree._git(root, "diff", "--cached", "--name-only", "-z",
-                                           "--no-renames").decode().split("\0")) - {""}
+                staged = set(
+                    worktree._git(root, "diff", "--cached", "--name-only", "-z", "--no-renames")
+                    .decode()
+                    .split("\0")
+                ) - {""}
                 if not staged.issubset(normalized):
                     raise ValueError("unexpected staged changes during repair")
-                _git(root, "--literal-pathspecs", "commit", "-m", cast("str", message), "--", *normalized)
+                _git(
+                    root,
+                    "--literal-pathspecs",
+                    "commit",
+                    "-m",
+                    cast("str", message),
+                    "--",
+                    *normalized,
+                )
         if require_clean:
             try:
                 _clean(root)
             except ValueError as err:
-                raise ValueError(f"{err}\nInspect diffs and commit explicitly by path before rerunning fanout finish.") from err
+                raise ValueError(
+                    f"{err}\nInspect diffs and commit by path before rerunning fanout finish."
+                ) from err
 
     def settle(self, root: Path, state: B, path: Path, args: argparse.Namespace) -> str:
         if path != root / "out" / "fanout" / state["batch"] / "state.json":
             raise FanoutError("unexpected batch path")
         head = _git(root, "rev-parse", "HEAD")
-        if (state["status"] == "retiring" and not args.path and not args.message
-                and state.get("revision") == state.get("validated_revision") == head):
+        if (
+            state["status"] == "retiring"
+            and not args.path
+            and not args.message
+            and state.get("revision") == state.get("validated_revision") == head
+        ):
             _clean(root)
             return head
         self._prepare(root, args.path, args.message)
@@ -392,38 +471,86 @@ class Manager[B: Batch]:
         if bool(args.path) != bool(args.message):
             raise ValueError("--path and --message must be supplied together")
         if args.path and (args.worktree or args.host_worktree):
-            raise ValueError("--path and --message cannot be combined with worker lanes in complete; "
-                             "merge clean lanes first, then resume with fanout finish --path ... --message ...")
+            raise ValueError(
+                "--path and --message cannot be combined with worker lanes in complete; "
+                "merge clean lanes first, then resume with fanout finish --path ... --message ..."
+            )
         state = self.initialize(root, args, allow_dirty=bool(args.path))
         self.finish(root, state, path, args)
         return state
 
     def _add_init_args(self, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("--worktree", metavar="PATH", action="append", type=Path, default=[],
-                            help="batch-owned worktree to integrate and retire (repeatable)")
-        parser.add_argument("--host-worktree", metavar="PATH", action="append", type=Path, default=[],
-                            help="host-owned worktree to integrate and retain (repeatable)")
+        parser.add_argument(
+            "--worktree",
+            metavar="PATH",
+            action="append",
+            type=Path,
+            default=[],
+            help="batch-owned worktree to integrate and retire (repeatable)",
+        )
+        parser.add_argument(
+            "--host-worktree",
+            metavar="PATH",
+            action="append",
+            type=Path,
+            default=[],
+            help="host-owned worktree to integrate and retain (repeatable)",
+        )
         self.add_options(parser)
-        parser.add_argument("--defer", metavar="CHECK", action="append", default=[],
-                            help="record a deferred acceptance check")
+        parser.add_argument(
+            "--defer",
+            metavar="CHECK",
+            action="append",
+            default=[],
+            help="record a deferred acceptance check",
+        )
 
-    def main(self, argv: list[str] | None = None, *, find_root: Callable[[], Path],
-             prog: str = "gitfanout", resume: str = "-m gitfanout") -> int:
+    def main(
+        self,
+        argv: list[str] | None = None,
+        *,
+        find_root: Callable[[], Path],
+        prog: str = "gitfanout",
+        resume: str = "-m gitfanout",
+    ) -> int:
         parser = argparse.ArgumentParser(suggest_on_error=True, prog=prog, description=__doc__)
         subs = parser.add_subparsers(dest="command", required=True)
-        init = subs.add_parser("init", suggest_on_error=True, help="record completed worker handoffs and batch ownership")
+        init = subs.add_parser(
+            "init",
+            suggest_on_error=True,
+            help="record completed worker handoffs and batch ownership",
+        )
         self._add_init_args(init)
-        joining = subs.add_parser("integrate", suggest_on_error=True, help="merge recorded worker commits, stopping on conflicts")
-        finishing = subs.add_parser("finish", suggest_on_error=True, help="repair, validate and retire")
-        completing = subs.add_parser("complete", suggest_on_error=True,
-                                     help="init, integrate and finish a batch in one command")
+        joining = subs.add_parser(
+            "integrate",
+            suggest_on_error=True,
+            help="merge recorded worker commits, stopping on conflicts",
+        )
+        finishing = subs.add_parser(
+            "finish", suggest_on_error=True, help="repair, validate and retire"
+        )
+        completing = subs.add_parser(
+            "complete",
+            suggest_on_error=True,
+            help="init, integrate and finish a batch in one command",
+        )
         self._add_init_args(completing)
         for sub in (finishing, completing):
-            sub.add_argument("--path", metavar="FILE", action="append", default=[],
-                             help="individual file to stage and commit")
-            sub.add_argument("--message", metavar="TEXT",
-                             help="commit message for explicitly selected --path files")
-        status = subs.add_parser("status", suggest_on_error=True, help="read only the local journal")
+            sub.add_argument(
+                "--path",
+                metavar="FILE",
+                action="append",
+                default=[],
+                help="individual file to stage and commit",
+            )
+            sub.add_argument(
+                "--message",
+                metavar="TEXT",
+                help="commit message for explicitly selected --path files",
+            )
+        status = subs.add_parser(
+            "status", suggest_on_error=True, help="read only the local journal"
+        )
         for sub in (init, joining, finishing, completing, status):
             sub.add_argument("batch", help="name of the local integration batch")
         args = parser.parse_args(argv)
@@ -450,7 +577,9 @@ class Manager[B: Batch]:
             print(f"fanout failed: {err}", file=sys.stderr)
             if args.command == "complete" and path is not None and path.exists():
                 runner = "python" if sys.platform == "win32" else "python3"
-                print(f"Resume after resolving with: {runner} {resume} finish {args.batch}",
-                      file=sys.stderr)
+                print(
+                    f"Resume after resolving with: {runner} {resume} finish {args.batch}",
+                    file=sys.stderr,
+                )
             return 1
         return 0
