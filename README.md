@@ -162,7 +162,8 @@ external build directories and guest retention. Use one configuration per
 process. [Native retention](src/gitfanout/native.py) takes nonblocking locks and
 checks their identities again before moving guest outputs.
 
-[CheriAsm](https://github.com/symbiogenesis/CheriAsm) and MarkGuard use a
+[CheriAsm](https://github.com/symbiogenesis/CheriAsm) and
+[MarkGuard](https://github.com/symbiogenesis/MarkGuard) use a
 `fanout` development group with a full Git commit in `pyproject.toml` and
 `uv.lock`. From either checkout, run
 `uv run --locked --python 3.15 --group fanout gitfanout worktree list --json`.
@@ -195,8 +196,7 @@ Preserve [LICENSE](LICENSE) and [NOTICE](NOTICE) when redistributing.
 The Python package lives in `src/gitfanout/`. From the repository root,
 use [uv](https://docs.astral.sh/uv/) to install the editable package and the
 development tools pinned in `uv.lock`. Run the checks against the package,
-export script and tests. For development without access to the MarkGuard
-remote, see [License checks](#license-checks).
+export script and tests.
 
 ```console
 uv sync --locked
@@ -229,20 +229,9 @@ identical to that text.
 
 [MarkGuard](https://github.com/symbiogenesis/MarkGuard) is a development
 dependency pinned to a full Git commit in [pyproject.toml](pyproject.toml)
-and [uv.lock](uv.lock). To update it, change the commit in the `dev` group,
-run `uv lock`, review both files and rerun the checks.
-
-If the remote is unavailable and a sibling MarkGuard checkout contains the
-pinned commit, run this from the repository root in a fresh PowerShell session.
-Git will fetch that commit locally for this session only.
-
-```powershell
-$source = ([uri](Resolve-Path ../MarkGuard).Path).AbsoluteUri
-$env:GIT_CONFIG_COUNT = '1'
-$env:GIT_CONFIG_KEY_0 = "url.$source.insteadOf"
-$env:GIT_CONFIG_VALUE_0 = 'https://github.com/symbiogenesis/MarkGuard.git'
-uv sync --locked
-```
+and [uv.lock](uv.lock). `uv sync --locked` fetches that commit from GitHub.
+To update it, change the commit in the `dev` group, run `uv lock`, review
+both files and rerun the checks.
 
 The test suite runs the first check below in a Git checkout. For the optional
 audit, put FSFE `reuse` 6.3.0 with `charset-normalizer` on `PATH`.
