@@ -12,8 +12,9 @@ For changes to GitFanout itself, follow the [local workflow](#working-on-gitfano
 Use Python 3.15 or newer and **Git 2.53 or newer** on every system running
 GitFanout. Check `git --version` separately on Windows and in WSL. GitFanout
 uses relative worktree links so both systems can read the same checkout.
-It checks the selected Git executable before the first repository operation.
-The runtime uses the Python standard library and Git.
+It checks each selected Git executable before its first repository operation
+and rejects older or unrecognized versions. The runtime uses the Python
+standard library and Git.
 
 Install from a checkout with `python -m pip install .`. You can then run
 `gitfanout` or `python -m gitfanout` from any directory. On Linux use `python3`.
@@ -84,7 +85,11 @@ line and journal.
 | `status NAME [--json]` | Read the last saved journal, even while another process holds the batch lock. Use `--json` to emit only the journal object. |
 
 When a merge stops, GitFanout identifies the worker and prints Git's
-diagnostics. Run `git status` on `main`, resolve any conflicts and commit.
+diagnostics. Run `git status` on `main`, resolve any conflicts and review the
+affected paths. On Git 2.56 or newer, `git add --resolved -- <paths>` checks
+for leftover conflict markers and stages only unmerged paths. On Git 2.53
+through 2.55, review for markers and use `git add -- <paths>`. Check the
+staged diff and commit the resolution.
 Run `integrate NAME` again to resume merging only. To finish the batch
 after a conflict or a validation fix, repeat the original check arguments.
 
@@ -167,8 +172,12 @@ checks their identities again before moving guest outputs.
 [MarkGuard](https://github.com/symbiogenesis/MarkGuard) use a
 `fanout` development group with a full Git commit in `pyproject.toml` and
 `uv.lock`. From either checkout, run
-`uv run --locked --python 3.15 --group fanout gitfanout worktree list --json`.
-The group leaves the project's runtime dependencies and Python minimum unchanged.
+`uv run --locked --isolated --python 3.15 --only-group fanout gitfanout worktree list --json`.
+This installs just the locked tool group and leaves the project's environment,
+runtime dependencies and Python minimum unchanged. Prime uv's cache once per
+platform and pin, then add `--offline` after `uv run`. For an unpublished
+revision, follow the consumer's instructions for a command-scoped Git URL
+rewrite to a trusted local clone containing the commit.
 
 [FreeHold](https://github.com/symbiogenesis/FreeHold) and
 [HoldFast](https://github.com/symbiogenesis/HoldFast) load GitFanout before
@@ -185,7 +194,8 @@ Review and commit `gitfanout-pin.json` in the consumer. The manifest includes
 the digest of [bootstrap.py](src/gitfanout/bootstrap.py). This module uses
 only the Python standard library and Git and runs before the package is on
 the import path. Pin generation and cache installation use the same Git blob
-reader and package checks.
+reader and package checks. The reader validates the tree entries, then reads
+all Python blobs by object ID in one `git cat-file --batch --buffer -Z` call.
 
 The consumer chooses where to get that first module. On a cache hit, read
 `out/gitfanout/<commit>/gitfanout/bootstrap.py`. Otherwise read the Git blob
@@ -198,8 +208,15 @@ module and publishes the complete directory atomically. It returns the
 verified import path. Omit `activate=True` to leave the import path unchanged.
 Use `verify(root)` to check a populated cache without writing or running Git.
 
+For a new worker without its own cache, the consumer can authenticate the
+loader in the primary checkout's matching cache against the **worker's** pin.
+Call `prepare(root, seed=primary, activate=True)` with the primary checkout
+root. The loader verifies that cache against the worker's pin and copies only
+the pinned sources into a separate, verified worker cache. Neither a warm
+cache nor a matching seed needs a clone or a Git process for import.
+
 Both projects use a sibling checkout, a clone selected by `GITFANOUT_REPO`,
-or a temporary fetch of the pinned commit from GitHub. Run
+or a temporary bare, shallow `git clone --revision=<commit>` from GitHub. Run
 `python tools/run.py worktree list` to populate the checkout's ignored cache.
 Set `GITFANOUT_OFFLINE=1` to disable fetching.
 
