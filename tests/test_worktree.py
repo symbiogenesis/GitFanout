@@ -116,6 +116,50 @@ class WorktreeTests(unittest.TestCase):
         self.assertEqual(created["path"], str(path.parent / "third"))
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_dry_run_previews_one_or_many_without_creating_branches_or_paths(self) -> None:
+        options = ["--repo", str(self.root), "--base", "HEAD", "--json"]
+        single = io.StringIO()
+        with redirect_stdout(single):
+            args = ["create", "one", "--branch", "review/one", "--dry-run", *options]
+            self.assertEqual(worktree.main(args), 0)
+        self.assertEqual(
+            json.loads(single.getvalue()),
+            {
+                "dry_run": True,
+                "path": str(self.root / ".worktrees" / "one"),
+                "branch": "review/one",
+                "base": self.base,
+            },
+        )
+        multiple = io.StringIO()
+        args = ["create", "one", "two", *options]
+        with redirect_stdout(multiple):
+            self.assertEqual(worktree.main([*args, "--dry-run"]), 0)
+        self.assertFalse((self.root / ".worktrees").exists())
+        self.assertEqual(self.git("branch", "--format=%(refname)"), "refs/heads/main")
+        self.assertEqual(len(worktree.registered(self.root)), 1)
+        actual = io.StringIO()
+        with redirect_stdout(actual):
+            self.assertEqual(worktree.main(args), 0)
+        self.assertEqual(
+            json.loads(multiple.getvalue()),
+            [
+                {"dry_run": True, **{key: row[key] for key in ("path", "branch", "base")}}
+                for row in json.loads(actual.getvalue())
+            ],
+        )
+
+    def test_dry_run_refuses_a_bad_base_or_later_branch_without_partial_output(self) -> None:
+        self.git("branch", "work/two")
+        for args in (["one", "--base", "missing"], ["one", "two", "--base", "HEAD"]):
+            output = io.StringIO()
+            with self.subTest(args=args), redirect_stdout(output), redirect_stderr(io.StringIO()):
+                command = ["create", *args, "--dry-run", "--json", "--repo", str(self.root)]
+                self.assertEqual(worktree.main(command), 1)
+                self.assertEqual(output.getvalue(), "")
+        self.assertFalse((self.root / ".worktrees").exists())
+        self.assertEqual(self.git("branch", "--list", "work/one"), "")
+
     def test_batch_preflights_branch_prefix_and_case_collisions(self) -> None:
         self.git("branch", "work/two/feature")
         self.git("branch", "work/Capital")

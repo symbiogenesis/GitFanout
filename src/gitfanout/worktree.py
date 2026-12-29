@@ -460,12 +460,12 @@ def _require_unused(target: Path) -> None:
     raise WorktreeError(f"worktree path already exists, including an empty directory: {target}")
 
 
-def _create_lanes(
+def _plan_lanes(
     root: Path,
     specs: Sequence[tuple[str, str | None]],
     base: str,
-) -> list[WorktreeSummary]:
-    """Pre-validate every lane before creating any checkout or branch."""
+) -> tuple[Path, str, list[tuple[Path, str]]]:
+    """Resolve the primary, base commit and destinations without creating anything."""
     if not specs:
         raise WorktreeError("provide at least one lane name")
     seen: set[str] = set()
@@ -516,7 +516,17 @@ def _create_lanes(
             raise WorktreeError(f"branch namespace conflict; choose a fresh branch: {name}")
         branches.add(key)
         prepared.append((target, name))
-    expected = _commit(root, base)
+    return owner, _commit(root, base), prepared
+
+
+def _create_lanes(
+    root: Path,
+    specs: Sequence[tuple[str, str | None]],
+    base: str,
+) -> list[WorktreeSummary]:
+    """Pre-validate every lane before creating any checkout or branch."""
+    owner, expected, prepared = _plan_lanes(root, specs, base)
+    worktrees = owner / DIRECTORY
     # mkdir is deliberately non-recursive: the resolved primary owns this one root.
     worktrees.mkdir(exist_ok=True)
     for target, name in prepared:
@@ -569,6 +579,7 @@ class _Arguments(argparse.Namespace):
     command: Literal["list", "create", "verify"]
     repo: Path | None
     json: bool
+    dry_run: bool
     lanes: list[str]
     base: str
     branch: str | None
@@ -598,6 +609,11 @@ def main(argv: list[str] | None = None, *, prog: str = "gitfanout worktree") -> 
         nargs="+",
         metavar="lane",
         help="fresh lowercase lane names with optional digits and interior hyphens",
+    )
+    creating.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="check all lane paths, branches and the base without creating anything",
     )
     verifying = subs.add_parser(
         "verify",
@@ -633,14 +649,21 @@ def main(argv: list[str] | None = None, *, prog: str = "gitfanout worktree") -> 
                 "worktrees": [asdict(record) for record in records],
             }
         elif args.command == "create":
-            if len(args.lanes) == 1:
-                result = create(root, args.lanes[0], args.base, branch=args.branch)
+            if len(args.lanes) > 1 and args.branch is not None:
+                raise WorktreeError(
+                    "--branch applies to a single lane; omit it when creating multiple lanes"
+                )
+            specs = [(lane, args.branch) for lane in args.lanes]
+            rows: Sequence[Mapping[str, object]]
+            if args.dry_run:
+                _, base, prepared = _plan_lanes(root, specs, args.base)
+                rows = [
+                    {"dry_run": True, "path": str(target), "branch": name, "base": base}
+                    for target, name in prepared
+                ]
             else:
-                if args.branch is not None:
-                    raise WorktreeError(
-                        "--branch applies to a single lane; omit it when creating multiple lanes"
-                    )
-                result = create_many(root, args.lanes, args.base)
+                rows = _create_lanes(root, specs, args.base)
+            result = rows[0] if len(rows) == 1 else rows
         else:
             result = verify(root, args.path, args.base, branch=args.branch, exact=args.exact)
         print(json.dumps(result, indent=2) if args.json else _format_plain(result))

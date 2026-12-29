@@ -22,12 +22,21 @@ In the repository you want to manage, commit these entries to the root
 /out/fanout/
 ```
 
-Start with a clean local `main` that has at least one commit.
+Start with a clean local `main` that has at least one commit. The first
+command previews the paths, branches and resolved base. The second creates
+the checkouts.
 
 ```console
+gitfanout worktree create parser docs --base HEAD --dry-run --json
 gitfanout worktree create parser docs --base HEAD --json
 gitfanout worktree list --json
 ```
+
+`--dry-run` checks every requested lane and reports `dry_run: true` in
+each result. It creates no branches or directories, runs no checkout hooks
+and reserves no names. Creation repeats the checks, including branches
+already assigned to worktrees that have no commits yet. To use exactly the
+previewed base, pass its full commit ID to `--base`.
 
 Each worker edits and commits in its own checkout. The JSON gives the
 absolute paths and initial commit. To verify an assignment, substitute
