@@ -332,6 +332,14 @@ class Integration(unittest.TestCase):
         self.assertIn("duplicate JSON key", self.invoke("finish", "demo", expected=1))
         self.assertTrue(self.lane.exists())
 
+    def test_detached_retirement_requires_an_explicit_null_branch(self) -> None:
+        worktree._git(self.lane, "switch", "--detach")
+        self.invoke("complete", "demo", "--host-worktree", str(self.lane))
+        state = json.loads(self.invoke("status", "demo", "--json"))
+        self.assertIsNone(state["retired"][str(self.lane)].pop("branch"))
+        write_json(self.batch, state)
+        self.assertIn("invalid retirement result", self.invoke("status", "demo", expected=1))
+
     def test_inconsistent_retirement_cannot_skip_a_worker(self) -> None:
         self.invoke("init", "demo", "--worktree", str(self.lane))
         original = read_json(self.batch)

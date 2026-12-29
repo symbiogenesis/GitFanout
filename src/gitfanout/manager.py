@@ -18,6 +18,7 @@ from . import retire, worktree
 from .atomic import read_json, write_json
 
 _STATUSES = frozenset({"initialized", "integrating", "integrated", "retiring", "complete"})
+_MISSING = sentinel("_MISSING")
 
 
 class FanoutError(ValueError):
@@ -366,8 +367,7 @@ def _validate_workers(root: Path, value: dict[str, object]) -> None:
             not isinstance(result, dict)
             or result.get("status") != expected
             or result.get("path") != path
-            or "branch" not in result
-            or result.get("branch") != record.branch
+            or result.get("branch", _MISSING) != record.branch
             or (record.owned and not worktree.is_commit_id(result.get("revision")))
         ):
             raise FanoutError(f"invalid retirement result for {path}")
