@@ -182,6 +182,72 @@ def _check_edits(paths: list[str], message: str | None) -> None:
         raise FanoutError("--path and --message must be supplied together")
 
 
+def _selected_file(root: Path, name: str) -> str:
+    """Allow a regular file or an explicit deletion within the checkout."""
+    relative = Path(name)
+    target = root / relative
+    if (
+        not relative.parts
+        or relative.anchor
+        or ".." in relative.parts
+        or any(part.casefold() == ".git" for part in relative.parts)
+        or (sys.platform == "win32" and os.path.isreserved(name))
+        or target.resolve() != target
+    ):
+        raise FanoutError(f"--path must name an individual file inside this checkout: {name}")
+    try:
+        entry = target.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(entry.st_mode):
+            raise FanoutError(f"--path must name a regular file: {name}")
+    return relative.as_posix()
+
+
+def _tracked_file(root: Path, name: str) -> bool:
+    # Even a literal Git pathspec can select every file in a deleted directory.
+    entries = worktree._git(root, "--literal-pathspecs", "ls-files", "-z", "--", name)
+    if entries and entries != os.fsencode(name) + b"\0":
+        raise FanoutError(f"--path must select exactly one file with the given name: {name}")
+    return bool(entries)
+
+
+def _preview(root: Path, name: str) -> None:
+    tracked = _tracked_file(root, name)
+    if tracked:
+        print(_git(root, "--literal-pathspecs", "diff", "HEAD", "--", name), flush=True)
+        return
+    target = root / name
+    try:
+        preview = target.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        print(
+            f"new binary file: {name} ({target.stat().st_size} bytes; SHA-256 {_digest(target)})",
+            flush=True,
+        )
+    else:
+        print(f"new file: {name}\n{preview}", flush=True)
+
+
+def _commit_edits(root: Path, names: list[str], message: str) -> None:
+    refresh: list[str] = []
+    for name in names:
+        _selected_file(root, name)
+        # A staged deletion is absent from both the index and the working tree.
+        if _tracked_file(root, name) or (root / name).exists():
+            refresh.append(name)
+        print(_git(root, "--literal-pathspecs", "diff", "--", name), flush=True)
+    if refresh:
+        _git(root, "--literal-pathspecs", "add", "--", *refresh)
+    raw = worktree._git(root, "diff", "--cached", "--name-only", "-z", "--no-renames")
+    staged = {os.fsdecode(entry) for entry in raw.split(b"\0") if entry}
+    if not staged.issubset(names):
+        raise FanoutError("unexpected staged changes during repair")
+    if staged:
+        _git(root, "--literal-pathspecs", "commit", "-m", message, "--", *names)
+
+
 def _validate_workers(root: Path, value: dict[str, object]) -> None:
     lanes = value.get("lanes")
     if not isinstance(lanes, list):
@@ -351,75 +417,21 @@ class Manager[B: Batch]:
     ) -> None:
         """Preview and commit only the requested paths after project repair."""
         _check_edits(paths, message)
-        normalized: list[str] = []
         _no_git_op(root)
-        if paths:
+        normalized = [_selected_file(root, name) for name in paths]
+        if normalized:
             if _git(root, "diff", "--cached", "--name-only"):
                 raise ValueError(
                     "index already contains staged changes; commit or unstage them first"
                 )
-            for relative in paths:
-                target = root / relative
-                if (
-                    Path(relative).anchor
-                    or ".." in Path(relative).parts
-                    or target.resolve() != target
-                    or not target.is_relative_to(root)
-                    or target.is_dir()
-                    or target.is_symlink()
-                    or target.is_junction()
-                ):
-                    raise ValueError(
-                        f"--path must name an individual file inside this checkout: {relative}"
-                    )
-                normalized.append(target.relative_to(root).as_posix())
             print(_git(root, "status", "--short", "--untracked-files=all"), flush=True)
             for relative in normalized:
-                print(_git(root, "--literal-pathspecs", "diff", "HEAD", "--", relative), flush=True)
-                if not _git(root, "--literal-pathspecs", "ls-files", "--", relative):
-                    target = root / relative
-                    try:
-                        preview = target.read_text(encoding="utf-8")
-                    except UnicodeDecodeError:
-                        print(
-                            f"new binary file: {relative} ({target.stat().st_size} bytes; "
-                            f"SHA-256 {_digest(target)})",
-                            flush=True,
-                        )
-                    else:
-                        print(f"new file: {relative}\n{preview}", flush=True)
+                _preview(root, relative)
             _git(root, "--literal-pathspecs", "add", "--", *normalized)
         self.repair(root)
         _no_git_op(root)
-        if paths:
-            for relative in normalized:
-                print(_git(root, "--literal-pathspecs", "diff", "--", relative), flush=True)
-            # Already staged deletions are absent from both the index and working tree.
-            refresh = [
-                name
-                for name in normalized
-                if (root / name).exists()
-                or _git(root, "--literal-pathspecs", "ls-files", "--", name)
-            ]
-            if refresh:
-                _git(root, "--literal-pathspecs", "add", "--", *refresh)
-            if _git(root, "diff", "--cached", "--name-only"):
-                staged = set(
-                    worktree._git(root, "diff", "--cached", "--name-only", "-z", "--no-renames")
-                    .decode()
-                    .split("\0")
-                ) - {""}
-                if not staged.issubset(normalized):
-                    raise ValueError("unexpected staged changes during repair")
-                _git(
-                    root,
-                    "--literal-pathspecs",
-                    "commit",
-                    "-m",
-                    cast("str", message),
-                    "--",
-                    *normalized,
-                )
+        if message is not None:
+            _commit_edits(root, normalized, message)
         if require_clean:
             try:
                 _clean(root)

@@ -140,6 +140,41 @@ class Integration(unittest.TestCase):
         self.invoke("complete", "demo", "--path", "allowed", "--message", "delete only allowed")
         self.assertEqual(self.git("diff", "--name-only", "HEAD^", "HEAD"), "allowed")
 
+    def test_staging_rejects_deleted_directories_and_git_metadata(self) -> None:
+        directory = self.root / "nested"
+        directory.mkdir()
+        self.commit(self.root, "nested/tracked", "keep")
+        (directory / "tracked").unlink()
+        directory.rmdir()
+        manager = Manager[Batch]()
+        for name in ("nested", ".git/config", "../outside"):
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(ValueError, "--path"),
+                redirect_stdout(StringIO()),
+            ):
+                manager._prepare(self.root, [name], "no implicit paths")
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+
+    def test_staging_rechecks_files_after_repair(self) -> None:
+        self.commit(self.root, "selected", "original")
+        manager = Manager[Batch]()
+
+        def replace_file(root: Path) -> None:
+            selected = root / "selected"
+            selected.unlink()
+            selected.mkdir()
+            (selected / "unexpected").touch()
+
+        with (
+            patch.object(manager, "repair", side_effect=replace_file),
+            self.assertRaisesRegex(ValueError, "regular file"),
+            redirect_stdout(StringIO()),
+        ):
+            manager._prepare(self.root, ["selected"], "only selected")
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "write selected")
+
     def test_interrupted_retirement_reuses_validation(self) -> None:
         check = [
             "--check",
