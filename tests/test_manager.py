@@ -3,6 +3,7 @@
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,6 +20,23 @@ from gitfanout.manager import Batch, Manager, _exclusive
 
 
 class CommandLine(unittest.TestCase):
+    def test_worktree_help_skips_batch_imports(self) -> None:
+        program = """
+import runpy, sys
+sys.path.insert(0, sys.argv[1])
+for module in ('gitfanout.manager', 'gitfanout.retire', 'gitfanout.atomic'):
+    sys.modules[module] = None
+sys.argv = ['gitfanout', 'worktree', '--help']
+runpy.run_module('gitfanout', run_name='__main__')
+"""
+        result = subprocess.run(  # noqa: S603 - this interpreter and checkout
+            [sys.executable, "-ISB", "-c", program, Path(worktree.__file__).parents[1]],
+            capture_output=True,
+            check=True,
+            timeout=60,
+        )
+        self.assertIn(b"gitfanout worktree", result.stdout)
+
     def test_reject_ambiguous_options_and_empty_check_before_git(self) -> None:
         with patch.object(worktree, "find_root") as discover, redirect_stderr(StringIO()):
             for args in (["init", "demo", "--work", "x"], ["finish", "demo", "--mes", "x"]):

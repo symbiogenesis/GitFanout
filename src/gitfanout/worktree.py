@@ -3,18 +3,18 @@
 """Provision isolated Git worktrees beneath the primary checkout's .worktrees directory."""
 
 import argparse
-import json
 import ntpath
 import os
 import re
-import shutil
-import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from itertools import batched
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Final, Literal, TypedDict, TypeGuard
+lazy import json
+lazy import shutil
+lazy import subprocess
 
 DIRECTORY: Final = ".worktrees"
 _SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?")
@@ -650,20 +650,16 @@ class _Arguments(argparse.Namespace):
 
 
 def main(argv: list[str] | None = None, *, prog: str = "gitfanout worktree") -> int:
-    parser = argparse.ArgumentParser(
-        prog=prog, allow_abbrev=False, suggest_on_error=True, description=__doc__
-    )
+    parser = argparse.ArgumentParser(prog=prog, allow_abbrev=False, description=__doc__)
     subs = parser.add_subparsers(dest="command", required=True)
     listing = subs.add_parser(
         "list",
         allow_abbrev=False,
-        suggest_on_error=True,
         help="show primary, default directory and registered worktrees",
     )
     creating = subs.add_parser(
         "create",
         allow_abbrev=False,
-        suggest_on_error=True,
         help="provision one or more fresh lanes at an explicit base commit",
     )
     creating.add_argument(
@@ -680,7 +676,6 @@ def main(argv: list[str] | None = None, *, prog: str = "gitfanout worktree") -> 
     verifying = subs.add_parser(
         "verify",
         allow_abbrev=False,
-        suggest_on_error=True,
         help="verify an assigned registered checkout",
     )
     verifying.add_argument("path", type=Path, help="registered worktree to verify")
