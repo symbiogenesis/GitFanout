@@ -499,6 +499,8 @@ def _create_lanes(
         ).split("\n")
         if ref
     }
+    # An unborn branch occupies a worktree's HEAD before its first ref exists.
+    branches.update(record.branch.casefold() for record in records if record.branch is not None)
     for lane, branch in specs:
         target = worktrees / lane
         _require_unused(target)

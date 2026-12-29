@@ -125,6 +125,27 @@ class WorktreeTests(unittest.TestCase):
         self.assertFalse((self.root / ".worktrees").exists())
         self.assertEqual(self.git("branch", "--list", "work/one"), "")
 
+    def test_unborn_worktree_branch_reserves_its_namespace_before_batch_creation(self) -> None:
+        other = self.root / "orphan"
+        self.git("worktree", "add", "--orphan", "-b", "work/two", str(other))
+        with self.assertRaisesRegex(worktree.WorktreeError, "already exists"):
+            worktree.create_many(self.root, ["one", "two"], self.base)
+        for branch, reason in (
+            ("WORK/Two", "already exists"),
+            ("work/two/child", "namespace conflict"),
+            ("WORK", "namespace conflict"),
+        ):
+            with (
+                self.subTest(branch=branch),
+                self.assertRaisesRegex(worktree.WorktreeError, reason),
+            ):
+                worktree.create(self.root, "one", self.base, branch=branch)
+        self.assertFalse((self.root / ".worktrees").exists())
+        self.assertEqual(self.git("symbolic-ref", "HEAD", repo=other), "refs/heads/work/two")
+        self.assertEqual(
+            self.git("for-each-ref", "--format=%(refname)", "refs/heads/"), "refs/heads/main"
+        )
+
     def test_ambiguous_inputs_cannot_create_checkouts(self) -> None:
         with self.assertRaisesRegex(worktree.WorktreeError, "sequence of lane names"):
             worktree.create_many(self.root, "one", self.base)
