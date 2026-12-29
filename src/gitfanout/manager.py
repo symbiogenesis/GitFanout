@@ -62,9 +62,12 @@ def _dirty_git_op(root: Path) -> str | None:
     return worktree._operation_in_progress(admin)
 
 
-def _no_git_op(root: Path) -> None:
-    if (name := _dirty_git_op(root)) is not None:
+def _no_git_op(root: Path) -> str:
+    """Check for pending operations and read the current commit in one Git process."""
+    head, (admin,) = worktree._commit_and_paths(root, "HEAD", "--absolute-git-dir")
+    if (name := worktree._operation_in_progress(admin)) is not None:
         raise ValueError(f"finish or abort the existing Git operation first: {name}")
+    return head
 
 
 def _status(root: Path) -> str:
@@ -75,10 +78,10 @@ def _is_clean(root: Path) -> bool:
     return not _status(root) and _dirty_git_op(root) is None
 
 
-def _clean(root: Path) -> None:
+def _clean(root: Path) -> str:
     if status := _status(root):
         raise ValueError(f"checkout has uncommitted inputs: {root}\n{status}")
-    _no_git_op(root)
+    return _no_git_op(root)
 
 
 def _location(root: Path, name: str) -> Path:
@@ -168,8 +171,7 @@ def _changed_paths(root: Path, base: str, revision: str) -> list[str]:
 
 def _settled(root: Path, state: Batch, revision: str) -> None:
     _checkout(root, state)
-    _clean(root)
-    if _git(root, "rev-parse", "HEAD") != revision:
+    if _clean(root) != revision:
         raise ValueError("integration revision changed during local validation or retirement")
 
 
@@ -430,7 +432,8 @@ class Manager[B: Batch]:
                 _preview(root, relative)
             _git(root, "--literal-pathspecs", "add", "--", *normalized)
         self.repair(root)
-        _no_git_op(root)
+        if message is not None or not require_clean:
+            _no_git_op(root)
         if message is not None:
             _commit_edits(root, normalized, message)
         if require_clean:
@@ -444,15 +447,11 @@ class Manager[B: Batch]:
     def settle(self, root: Path, state: B, path: Path, args: BatchArgs) -> str:
         if path != root / "out" / "fanout" / state["batch"] / "state.json":
             raise FanoutError("unexpected batch path")
-        head = _git(root, "rev-parse", "HEAD")
-        if (
-            state["status"] == "retiring"
-            and not args.path
-            and args.message is None
-            and state.get("revision") == state.get("validated_revision") == head
-        ):
-            _clean(root)
-            return head
+        if state["status"] == "retiring" and not args.path and args.message is None:
+            head = _git(root, "rev-parse", "HEAD")
+            if state.get("revision") == state.get("validated_revision") == head:
+                _clean(root)
+                return head
         self._prepare(root, args.path, args.message)
         revision = _git(root, "rev-parse", "HEAD")
         self.validate(root, state)
@@ -465,9 +464,9 @@ class Manager[B: Batch]:
         else:
             self.integrate(root, state, path)
         if state["status"] == "complete":
-            _clean(root)
+            head = _clean(root)
             revision = self.completed_revision(state)
-            if revision is None or revision != _git(root, "rev-parse", "HEAD"):
+            if revision != head:
                 raise ValueError("completed batch inputs changed; initialize a new batch")
             return True
         revision = self.settle(root, state, path, args)
