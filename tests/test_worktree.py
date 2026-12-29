@@ -190,6 +190,38 @@ class WorktreeTests(unittest.TestCase):
             self.git("for-each-ref", "--format=%(refname)", "refs/heads/"), "refs/heads/main"
         )
 
+    def test_list_preserves_optional_lock_and_prune_reasons(self) -> None:
+        child = self.root / "linked"
+        self.git("worktree", "add", "--detach", str(child), self.base)
+        self.git("worktree", "lock", str(child))
+        locked = worktree.registered(self.root)[1]
+        self.assertTrue(locked.locked)
+        self.assertIsNone(locked.lock_reason)
+        self.assertIsNone(locked.prunable_reason)
+        self.git("worktree", "unlock", str(child))
+        reason = "review pending\nkeep this checkout"
+        self.git("worktree", "lock", "--reason", reason, str(child))
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(worktree.main(["list", "--repo", str(self.root), "--json"]), 0)
+        record = json.loads(output.getvalue())["worktrees"][1]
+        self.assertTrue(record["locked"])
+        self.assertEqual(record["lock_reason"], reason)
+        listing = io.StringIO()
+        with redirect_stdout(listing):
+            self.assertEqual(worktree.main(["list", "--repo", str(self.root)]), 0)
+        row = listing.getvalue().splitlines()[-1]
+        self.assertIn(str(child), row)
+        self.assertIn("(detached)", row)
+        self.assertIn(repr(reason), row)
+        self.git("worktree", "unlock", str(child))
+        child.rename(self.root / "moved")
+        missing = worktree.registered(self.root)[1]
+        self.assertFalse(missing.locked)
+        self.assertIsNone(missing.lock_reason)
+        self.assertTrue(missing.prunable)
+        self.assertTrue(missing.prunable_reason)
+
     def test_ambiguous_inputs_cannot_create_checkouts(self) -> None:
         with self.assertRaisesRegex(worktree.WorktreeError, "sequence of lane names"):
             worktree.create_many(self.root, "one", self.base)

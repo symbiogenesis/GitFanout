@@ -38,6 +38,10 @@ and reserves no names. Creation repeats the checks, including branches
 already assigned to worktrees that have no commits yet. To use exactly the
 previewed base, pass its full commit ID to `--base`.
 
+Plain `worktree list` shows one row per checkout. Use `--json` for full
+commit IDs, lane metadata and Git's `lock_reason` and `prunable_reason`.
+The `locked` and `prunable` flags apply even if the reason is null.
+
 Each worker edits and commits in its own checkout. The JSON gives the
 absolute paths and initial commit. To verify an assignment, substitute
 those values in the following command.

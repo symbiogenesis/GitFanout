@@ -70,6 +70,8 @@ class Worktree:
     prunable: bool = False
     lane: str | None = None
     lane_root: str | None = None
+    lock_reason: str | None = None
+    prunable_reason: str | None = None
 
 
 def is_commit_id(value: object) -> TypeGuard[str]:
@@ -264,6 +266,8 @@ def registered(root: Path) -> list[Worktree]:
                 prunable="prunable" in fields,
                 lane=lane,
                 lane_root=lane_root,
+                lock_reason=fields.get("locked") or None,
+                prunable_reason=fields.get("prunable") or None,
             )
         )
     if not result:
@@ -575,6 +579,37 @@ def _format_plain(result: Mapping[str, object] | Sequence[Mapping[str, object]])
     return "\n\n".join("\n".join(f"{key}: {value}" for key, value in row.items()) for row in rows)
 
 
+def _format_list(owner: Path, records: list[Worktree]) -> str:
+    """Keep each registration on one line, including multiline paths and lock reasons."""
+
+    def display(value: str) -> str:
+        return value if value.isprintable() else repr(value)
+
+    lines = [f"primary: {display(str(owner))}", f"root: {display(str(owner / DIRECTORY))}"]
+    for record in records:
+        label = record.branch or ("(bare)" if record.bare else "(detached)")
+        head = record.head[:12] or "-"
+        if record.branch is not None and record.head and not record.head.strip("0"):
+            head = "(unborn)"
+        fields = [head, display(label), display(record.path)]
+        if bool(record.lane) and record.lane != Path(record.path).name:
+            fields.append(f"[lane {display(record.lane)}]")
+        if record.lane_root is not None and record.lane_root != record.path:
+            fields.append(f"[lane root {display(record.lane_root)}]")
+        if record.locked:
+            fields.append(
+                "[locked]" if record.lock_reason is None else f"[locked {record.lock_reason!r}]"
+            )
+        if record.prunable:
+            fields.append(
+                "[prunable]"
+                if record.prunable_reason is None
+                else f"[prunable {record.prunable_reason!r}]"
+            )
+        lines.append("  ".join(fields))
+    return "\n".join(lines)
+
+
 class _Arguments(argparse.Namespace):
     command: Literal["list", "create", "verify"]
     repo: Path | None
@@ -643,6 +678,9 @@ def main(argv: list[str] | None = None, *, prog: str = "gitfanout worktree") -> 
         if args.command == "list":
             records = registered(root)
             owner = _primary_from_records(records)
+            if not args.json:
+                print(_format_list(owner, records))
+                return 0
             result = {
                 "primary": str(owner),
                 "root": str(owner / DIRECTORY),
