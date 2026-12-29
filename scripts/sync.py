@@ -30,10 +30,15 @@ def sync(tools: Path, revision: str, *, check: bool = False) -> None:
     manifest = tools / "gitfanout-pin.json"
     if not tools.is_dir() or package.is_symlink() or package.is_junction():
         raise ValueError("expected an existing tools directory and a plain package path")
-    names = git("ls-tree", "-z", "--name-only", f"{revision}:gitfanout").decode().split("\0")[:-1]
+    # A pinned commit can predate the move to src/.
+    paths = git("ls-tree", "--name-only", revision, "--", "src/gitfanout", "gitfanout").splitlines()
+    if len(paths) != 1:
+        raise ValueError("expected one GitFanout package in the selected commit")
+    tree = f"{revision}:{paths[0].decode()}"
+    names = git("ls-tree", "-z", "--name-only", tree).decode().split("\0")[:-1]
     if not names or not all(re.fullmatch(r"[a-z_]+[a-z_0-9]*\.py", name) for name in names):
         raise ValueError("unexpected package layout")
-    blobs = {name: git("cat-file", "blob", f"{revision}:gitfanout/{name}") for name in names}
+    blobs = {name: git("cat-file", "blob", f"{tree}/{name}") for name in names}
     if check:
         verify(tools)
         from gitfanout.atomic import read_json
