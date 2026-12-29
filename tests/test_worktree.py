@@ -194,6 +194,37 @@ class WorktreeTests(unittest.TestCase):
         ignored = worktree._ignored_directories(self.root, ["one", "two", "three"])
         self.assertEqual(ignored, {"one"})
 
+    def test_batch_rechecks_primary_once_and_each_worker_after_checkout(self) -> None:
+        self.git("config", "worktree.guessRemote", "true")
+        self.git("config", "branch.autoSetupMerge", "always")
+        self.git("update-ref", "refs/remotes/origin/one", self.base)
+        with patch.object(worktree, "_git", wraps=worktree._git) as git:
+            workers = worktree.create_many(self.root, ["one", "two", "three"], self.base)
+        calls = [call.args for call in git.call_args_list]
+        checks = calls[
+            max(i for i, call in enumerate(calls) if call[1:3] == ("worktree", "add")) + 1 :
+        ]
+        self.assertEqual(sum("ls-files" in call for call in checks), 1)
+        self.assertEqual(sum("check-ignore" in call for call in checks), 1)
+        self.assertEqual(sum(call[:2] == (self.root, "rev-parse") for call in checks), 1)
+        self.assertEqual(sum("symbolic-ref" in call for call in checks), len(workers))
+        self.assertEqual(self.git("refs", "list", "--format=%(upstream)", "refs/heads/work/"), "")
+
+    def test_sha256_reftable_worktree_uses_full_commit_and_local_ref(self) -> None:
+        repo = self.root / "reftable"
+        self.git(
+            "init", "-q", "--object-format=sha256", "--ref-format=reftable", "-b", "main", str(repo)
+        )
+        (repo / ".gitignore").write_text("/.worktrees/\n", encoding="utf-8")
+        self.git("add", ".gitignore", repo=repo)
+        self.git("commit", "-qm", "base", repo=repo)
+        worker = worktree.create(repo, "sha", "HEAD")
+        self.assertEqual(len(worker["base"]), 64)
+        self.assertEqual(worker["branch"], "work/sha")
+        self.assertEqual(worktree.verify(repo, Path(worker["path"]), worker["base"]), worker)
+        with self.assertRaisesRegex(worktree.WorktreeError, "already exists"):
+            worktree.create(repo, "other", "HEAD", branch="work/sha")
+
     def test_batch_preflights_branch_prefix_and_case_collisions(self) -> None:
         self.git("branch", "work/two/feature")
         self.git("branch", "work/Capital")
