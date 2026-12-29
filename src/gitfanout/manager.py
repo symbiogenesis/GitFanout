@@ -166,6 +166,65 @@ def _merge_message(root: Path, lane: retire.LaneRecord) -> str:
     return f"Merge {name}: {latest}" if latest else f"Merge {name}"
 
 
+def _reserved_changes(root: Path, base: str, tips: set[str]) -> dict[str, str]:
+    """Find one changed GitFanout path per affected tip in a single Git process."""
+    # With commit pairs, diff-tree treats the second as the parent of the first.
+    # --always emits a header even for empty diffs. Missing objects can be skipped.
+    raw = worktree._git(
+        root,
+        "diff-tree",
+        "--stdin",
+        "--always",
+        "-r",
+        "-z",
+        "--no-abbrev",
+        "--name-only",
+        "--no-renames",
+        "--diff-filter=d",
+        "--ignore-submodules=none",
+        "--",
+        f":(icase){worktree.DIRECTORY}",
+        ":(icase)out",
+        stdin="".join(f"{tip} {base}\n" for tip in sorted(tips)).encode("ascii"),
+    )
+    seen: set[str] = set()
+    changed: dict[str, str] = {}
+    tip = ""
+    for entry in raw.split(b"\0"):
+        name = os.fsdecode(entry)
+        if name in tips:
+            tip = name
+            seen.add(tip)
+            continue
+        parts = name.casefold().split("/")
+        if parts[0] == worktree.DIRECTORY or parts == ["out"] or parts[:2] == ["out", "fanout"]:
+            changed.setdefault(tip, name)
+    if seen != tips or "" in changed:
+        raise FanoutError("Git could not compare all worker commits with main")
+    return changed
+
+
+def _check_merge_paths(root: Path, base: str, lanes: list[retire.LaneRecord]) -> None:
+    """Reject incoming tracked paths that could overwrite ignored GitFanout storage."""
+    tips = {lane.head: lane for lane in lanes if lane.head != base}
+    if not tips:
+        return
+    changed = _reserved_changes(root, base, set(tips))
+    for tip in changed:
+        # Main may have removed a previously tracked file since the worker forked.
+        # Only pay for the ancestry check when a reserved path actually differs.
+        ancestor = _git(root, "merge-base", "--all", tip, base)
+        if ancestor == tip:
+            continue
+        incoming = changed
+        if ancestor != base and worktree.is_commit_id(ancestor):
+            incoming = _reserved_changes(root, ancestor, {tip})
+        if tip in incoming:
+            raise FanoutError(
+                f"worker {tips[tip].path} tracks a reserved GitFanout path: {incoming[tip]!r}"
+            )
+
+
 def _changed_paths(root: Path, base: str, revision: str) -> list[str]:
     if base == revision:
         return []
@@ -376,20 +435,22 @@ class Manager[B: Batch]:
             _clean(worker)
         records = worktree.registered(root) if paths else []
         lanes = [
-            retire.record_dict(retire.snapshot(root, worker, owned=owned, records=records))
+            retire.snapshot(root, worker, owned=owned, records=records)
             for owned, selected in ((True, args.worktree), (False, args.host_worktree))
             for worker in selected
         ]
+        base = worktree._commit(root, "HEAD")
+        _check_merge_paths(root, base, lanes)
         fields: dict[str, object] = {
             **extras,
             "policy": self.policy,
             "version": 1,
             "batch": args.batch,
             "root": str(root),
-            "base": worktree._commit(root, "HEAD"),
+            "base": base,
             "branch": "main",
             "deferred": list(args.defer),
-            "lanes": lanes,
+            "lanes": [retire.record_dict(lane) for lane in lanes],
             "retired": {},
             "status": "initialized",
         }
@@ -401,9 +462,11 @@ class Manager[B: Batch]:
         _checkout(root, state)
         if state["status"] in {"retiring", "complete"}:
             raise ValueError("batch already integrated, use finish to resume")
-        _no_git_op(root)
-        for raw in state["lanes"]:
-            lane = retire.validate_record(raw)
+        head = _no_git_op(root)
+        lanes = [retire.validate_record(raw) for raw in state["lanes"]]
+        # A resumed batch may predate the path check or have a different main tip.
+        _check_merge_paths(root, head, lanes)
+        for lane in lanes:
             if lane.path in state["retired"]:
                 continue
             _clean(Path(lane.path))
@@ -416,7 +479,7 @@ class Manager[B: Batch]:
             _clean(root)
             message = _merge_message(root, lane)
             try:
-                _git(root, "merge", "--no-ff", "-m", message, lane.head)
+                _git(root, "merge", "--no-ff", "--no-overwrite-ignore", "-m", message, lane.head)
             except worktree.WorktreeError as err:
                 raise _MergeError(
                     f"could not merge {lane.branch or lane.lane} ({lane.head}) into {root}\n"

@@ -107,6 +107,12 @@ GitFanout checks identity, ownership, cleanliness and ancestry before
 non-forced removal. Ignored outputs move under the batch's `retained/`
 directory. Keep that directory and the journal together during recovery.
 
+Before saving a new batch and before merging, GitFanout checks all worker
+tips for incoming tracked files under `.worktrees/` or `out/fanout/`, or
+files replacing those directories or `out` itself. This includes case
+variants. Keep other valuable ignored files on `main` backed up. Git can
+overwrite them during a merge.
+
 Keep all writers stopped through retirement. The integration lock coordinates
 GitFanout commands. It cannot stop another Git process, editor or build
 from racing the final checks. A failed multi-worker operation can leave

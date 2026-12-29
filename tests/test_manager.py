@@ -164,6 +164,71 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD^2"), self.git("rev-parse", "work/one"))
         self.assertTrue(worktree.registered(self.root)[1].locked)
 
+    def test_reserved_paths_in_later_worker_block_new_and_resumed_batches(self) -> None:
+        other = self.lane.with_name("two")
+        self.invoke("worktree", "create", "two", "--base", "HEAD")
+        workers = ["--worktree", str(self.lane), "--host-worktree", str(other)]
+        self.invoke("init", "demo", *workers)
+        base = self.git("rev-parse", "HEAD")
+        incoming = other / "out" / "fanout" / "demo" / "state.json"
+        incoming.parent.mkdir(parents=True)
+        incoming.write_bytes(b"worker content")
+        worktree._git(other, "add", "-f", "--", "out/fanout/demo/state.json")
+        worktree._git(other, "commit", "-qm", "track ignored storage")
+        error = self.invoke("complete", "new", *workers, expected=1)
+        self.assertIn("out/fanout/demo/state.json", error)
+        self.assertIn(str(other), error)
+        self.assertFalse((self.batch.parents[1] / "new" / "state.json").exists())
+
+        # Simulate a journal frozen before the preflight was introduced.
+        state = json.loads(self.batch.read_bytes())
+        state["lanes"][1]["head"] = "1" * len(base)
+        write_json(self.batch, state)
+        self.invoke("integrate", "demo", expected=1)
+        self.assertEqual(self.git("rev-parse", "HEAD"), base)
+        state["lanes"][1]["head"] = self.git("rev-parse", "work/two")
+        write_json(self.batch, state)
+        original = self.batch.read_bytes()
+        self.assertIn("reserved", self.invoke("integrate", "demo", expected=1))
+        self.assertEqual(self.batch.read_bytes(), original)
+        self.assertEqual(self.git("rev-parse", "HEAD"), base)
+        self.assertTrue(self.lane.is_dir())
+
+    def test_old_storage_path_deleted_on_main_is_not_an_incoming_change(self) -> None:
+        self.commit(self.root, "out", "formerly a tracked file")
+        self.invoke("worktree", "create", "old", "topic", "--base", "HEAD")
+        old = self.lane.with_name("old")
+        topic = self.lane.with_name("topic")
+        self.commit(topic, "unrelated", "new work")
+        self.git("rm", "--", "out")
+        self.git("commit", "-qm", "reserve out for GitFanout")
+        self.invoke("complete", "demo", "--worktree", str(old), "--worktree", str(topic))
+        self.assertTrue((self.root / "unrelated").exists())
+        self.assertEqual(read_json(self.batch)["status"], "complete")
+
+    def test_reserved_paths_include_case_variants_and_storage_ancestors(self) -> None:
+        for name in (".WorkTrees/one/worker", "OUT/Fanout/entry", "out"):
+            with self.subTest(name=name):
+                target = self.lane / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"collision")
+                worktree._git(self.lane, "add", "-f", "--", name)
+                worktree._git(self.lane, "commit", "-qm", "collision")
+                error = self.invoke("init", "demo", "--worktree", str(self.lane), expected=1)
+                self.assertIn("reserved", error)
+                self.assertFalse(self.batch.exists())
+                worktree._git(self.lane, "rm", "--", name)
+                worktree._git(self.lane, "commit", "-qm", "remove collision")
+        allowed = self.lane / "out" / "fanout2" / "entry"
+        allowed.parent.mkdir(parents=True)
+        allowed.write_bytes(b"ordinary tracked path")
+        worktree._git(self.lane, "add", "-f", "--", "out/fanout2/entry")
+        worktree._git(self.lane, "commit", "-qm", "similar but distinct path")
+        self.invoke("complete", "demo", "--worktree", str(self.lane))
+        self.assertEqual(
+            (self.root / "out" / "fanout2" / "entry").read_bytes(), b"ordinary tracked path"
+        )
+
     def test_invalid_resume_arguments_leave_pending_merges_untouched(self) -> None:
         check = ["--check", sys.executable, "-c", "pass"]
         self.invoke("init", "demo", "--worktree", str(self.lane), *check)
