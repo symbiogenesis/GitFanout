@@ -177,5 +177,46 @@ Tests use temporary repositories and exercise real merges, failure recovery,
 output retention and branch removal. Run on Windows and Linux to exercise
 both locking implementations.
 
+## License checks
+
+[REUSE.toml](REUSE.toml) assigns copyright and the Apache license.
+[licensing.toml](licensing.toml) defines the opening comment for each
+source format, the reasons for exceptions and the expected digest of
+[the license text](LICENSES/Apache-2.0.txt). Keep [LICENSE](LICENSE)
+identical to that text.
+
+From a Git checkout, the test suite runs the first command below. It
+checks tracked files and verifies the pinned MarkGuard sources offline.
+Use the second command for a full REUSE audit with the separate FSFE
+`reuse` 6.3.0 executable on `PATH`. MarkGuard's locked `audit` dependency
+group installs it with `charset-normalizer`.
+
+```console
+python -m tools.markguard check
+python -m tools.markguard audit
+```
+
+After `uv build --no-sources`, run
+`python -m tools.markguard verify-distribution <wheel> <sdist>` with
+the paths under `dist/`. Both archives must preserve LICENSE and NOTICE
+and omit the development tool.
+
+[MarkGuard](tools/markguard/) is a development-only source snapshot
+under the same Apache-2.0 terms. Its notice follows.
+
+```text
+MarkGuard
+Copyright 2026 Edward Miller
+Adapted from HoldFast and FreeHold.
+```
+
+To refresh from a reviewed MarkGuard checkout, run its `scripts/sync.py`
+with the absolute path to this repository's `tools/` and
+`--revision <full-commit-id>`. Run it again with `--check` to compare
+against the Git blobs. Commit the snapshot and
+[pin](tools/markguard-pin.json) together.
+
+## License
+
 GitFanout is licensed under [Apache 2.0](LICENSE). See [NOTICE](NOTICE)
 for attribution.

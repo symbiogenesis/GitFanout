@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Edward Miller"
+SPDX-License-Identifier = "Apache-2.0"
