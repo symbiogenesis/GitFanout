@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the optional journal comparison without requiring a HoldFast checkout."""
 
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +10,7 @@ from unittest.mock import Mock, patch
 from gitfanout import manager
 from gitfanout.atomic import write_json
 from scripts import check_holdfast as replay
-from scripts import native_journal
+from scripts import journal_cases, native_journal
 
 
 class JournalReplayTests(unittest.TestCase):
@@ -108,3 +109,74 @@ class JournalReplayTests(unittest.TestCase):
                     native_journal.check(replay.ROOT, b"source", cases)
         with self.assertRaisesRegex(ValueError, "changed"):
             native_journal.execute(replay.ROOT, "wrong-source", b"")
+
+
+class QualificationTests(unittest.TestCase):
+    def test_matrix_requires_decisions_and_their_native_rows(self) -> None:
+        answers = dict(journal_cases.matrix())
+        self.assertEqual(len(answers), 1104)
+        self.assertTrue(answers[replay.Decision("AcceptBatch", (5, True, 1, 1, 1))])
+        self.assertFalse(answers[replay.Decision("AcceptBatch", (4, True, 1, 2**32 - 1, 1))])
+        self.assertTrue(answers[replay.Decision("AcceptResult", (False, 2, True, True, False))])
+        rows = {call.row(int): answer for call, answer in answers.items()}
+        with patch("builtins.print"):
+            journal_cases.check_matrix(answers.__getitem__, rows)
+        rows.popitem()
+        with self.assertRaisesRegex(ValueError, "does not cover"):
+            journal_cases.check_matrix(answers.__getitem__, rows)
+        with self.assertRaisesRegex(ValueError, "decision table expects"):
+            journal_cases.check_matrix(lambda _: False, {})
+
+    def test_mixed_ownership_agrees_with_the_standalone_reader(self) -> None:
+        cases = list(journal_cases.mixed_journals(replay.ROOT))
+        self.assertEqual([label for label, ok, _ in cases if ok], ["complete", "interrupted"])
+        self.assertEqual(len(cases), 9)
+        for label, accepted, value in cases:
+            with self.subTest(label=label):
+                if accepted:
+                    replay.Local([])._validated(value, replay.SAMPLE, replay.ROOT)
+                else:
+                    with self.assertRaises(manager.FanoutError):
+                        replay.Local([])._validated(value, replay.SAMPLE, replay.ROOT)
+
+    def test_source_and_c_receipts_are_independent(self) -> None:
+        source, emitted = b"source", b"c"
+        receipt: dict[str, object] = {
+            "source_sha256": hashlib.sha256(source).hexdigest(),
+            "lowered_c_sha256": hashlib.sha256(emitted).hexdigest(),
+        }
+        native_journal.check_receipt(receipt, source, emitted)
+        for machine, lowered in ((b"changed", emitted), (source, b"changed")):
+            with self.assertRaisesRegex(ValueError, "receipt differs"):
+                native_journal.check_receipt(receipt, machine, lowered)
+
+    def test_a_compile_failure_cannot_count_as_a_detected_mutation(self) -> None:
+        source = (replay.ROOT / "holdfast" / "Journal.hf").read_bytes()
+        with (
+            patch.object(replay, "evaluator", return_value=lambda _: True),
+            patch.object(
+                native_journal, "lower_and_run", side_effect=RuntimeError("compile error")
+            ),
+            self.assertRaisesRegex(RuntimeError, "compile error"),
+        ):
+            replay.qualify_changes(replay.ROOT, source, lambda _: False)
+
+    def test_qualification_requests_both_proof_and_native_and_stops_on_failure(self) -> None:
+        with (
+            patch("sys.argv", ["check_holdfast.py", "--holdfast-root", ".", "--qualify"]),
+            patch.object(replay, "evaluator") as setup,
+            patch.object(journal_cases, "check_matrix"),
+            patch.object(replay, "qualify_journals"),
+            patch.object(replay, "qualify_changes"),
+            patch.object(replay, "samples", return_value=[]),
+            patch.object(native_journal, "check", side_effect=ValueError("bad reply")) as native,
+            patch("builtins.print") as log,
+            patch("sys.stderr"),
+            self.assertRaises(SystemExit) as refused,
+        ):
+            replay.main()
+        self.assertEqual(refused.exception.code, 2)
+        self.assertTrue(setup.call_args.kwargs["prove"])
+        self.assertIs(setup.call_args.kwargs["native"], native.call_args.args[2])
+        self.assertTrue(native.call_args.kwargs["qualify"])
+        self.assertNotIn("qualification passed", str(log.call_args_list))

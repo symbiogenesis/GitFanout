@@ -24,11 +24,23 @@ def machine_source(source: bytes) -> bytes:
     return b"".join(lines)
 
 
-def execute(root: Path, digest: str, rows: bytes) -> bytes:
+def execute(root: Path, digest: str, rows: bytes, *, qualify: bool = False) -> bytes:
     """Run in HoldFast's Linux environment with a trusted checkout on the import path."""
     source = (SOURCES / "Journal.hf").read_bytes()
     if hashlib.sha256(source).hexdigest() != digest:
         raise ValueError("HoldFast journal source changed before native execution")
+    return lower_and_run(root, source, rows, qualify=qualify)
+
+
+def check_receipt(receipt: dict[str, object], machine: bytes, emitted: bytes) -> None:
+    if (
+        receipt.get("source_sha256") != hashlib.sha256(machine).hexdigest()
+        or receipt.get("lowered_c_sha256") != hashlib.sha256(emitted).hexdigest()
+    ):
+        raise ValueError("HoldFast receipt differs from the journal source or generated C")
+
+
+def lower_and_run(root: Path, source: bytes, rows: bytes, *, qualify: bool = False) -> bytes:
     compiler = shutil.which("cc")
     if compiler is None:
         raise ValueError("native journal check requires a C11 compiler named cc")
@@ -40,11 +52,17 @@ def execute(root: Path, digest: str, rows: bytes) -> bytes:
         program.write_bytes(machine)
         c_file = folder / "journal.c"
         receipt = lowering.lower_file(root, program, output_c=c_file)
-        if (
-            receipt["source_sha256"] != hashlib.sha256(machine).hexdigest()
-            or receipt["lowered_c_sha256"] != hashlib.sha256(c_file.read_bytes()).hexdigest()
-        ):
-            raise ValueError("HoldFast receipt differs from the journal source or generated C")
+        emitted = c_file.read_bytes()
+        check_receipt(receipt, machine, emitted)
+        if qualify:
+            for field in ("source_sha256", "lowered_c_sha256"):
+                try:
+                    check_receipt({**receipt, field: "0" * 64}, machine, emitted)
+                except ValueError:
+                    continue
+                raise ValueError(f"accepted a mismatched {field}")
+            print(f"Represented HoldFast SHA256 {receipt['source_sha256']}")
+            print(f"Lowered C SHA256 {receipt['lowered_c_sha256']}")
         driver = folder / "driver.c"
         driver.write_bytes((SOURCES / "JournalDriver.c").read_bytes())
         binary = folder / "journal"
@@ -64,13 +82,13 @@ def execute(root: Path, digest: str, rows: bytes) -> bytes:
         ).stdout
 
 
-def check(root: Path, source: bytes, cases: dict[bytes, bool]) -> None:
+def check(root: Path, source: bytes, cases: dict[bytes, bool], *, qualify: bool = False) -> None:
     if not cases:
         raise ValueError("no native journal cases")
     digest = hashlib.sha256(source).hexdigest()
     rows = b"".join(cases)
     if sys.platform == "linux":
-        output = execute(root, digest, rows)
+        output = execute(root, digest, rows, qualify=qualify)
     elif sys.platform == "win32":
         # Keep the journal reader on Windows. Only numeric arguments cross to the guest.
         toolenv = import_module("toolchain.toolenv")
@@ -87,6 +105,17 @@ def check(root: Path, source: bytes, cases: dict[bytes, bool]) -> None:
     else:
         raise ValueError("--native requires Linux or Windows with WSL")
     expected = b"".join(b"1\n" if verdict else b"0\n" for verdict in cases.values())
+    verify_output(output, expected)
+    if qualify:
+        for corrupt in (output[:-2], output + output[:2], bytes([output[0] ^ 1]) + output[1:]):
+            try:
+                verify_output(corrupt, expected)
+            except ValueError:
+                continue
+            raise ValueError("accepted a shortened, extended or altered native reply")
+    print(f"Native C11 agreed with the evaluator on {len(cases)} distinct journal decisions.")
+
+
+def verify_output(output: bytes, expected: bytes) -> None:
     if output != expected:
         raise ValueError("native journal decisions differ from the HoldFast evaluator")
-    print(f"Native C11 agreed with the evaluator on {len(cases)} distinct journal decisions.")

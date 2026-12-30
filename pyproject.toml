@@ -22,7 +22,7 @@ packages = ["gitfanout"]
 
 [dependency-groups]
 dev = [
-    "markguard @ git+https://github.com/symbiogenesis/MarkGuard.git@35137182a4739633b2a6d579327966cfb88cb28b",
+    "markguard @ git+https://github.com/symbiogenesis/MarkGuard.git@951fe26a5b8f3b981556cc771ebb1ad1b3316484",
     "ruff>=0.17.8",
     "ty>=1.5.0",
 ]

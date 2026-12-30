@@ -2,14 +2,15 @@
 """Compare pure HoldFast retirement decisions with GitFanout's standalone journal reader."""
 
 import argparse
+import hashlib
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Iterator
 from functools import cache
 from importlib import import_module
 from itertools import product
 from pathlib import Path
-from typing import Literal, NamedTuple, override
 
 if __name__ == "__main__":
     checkout = Path(__file__).resolve().parents[1]
@@ -17,9 +18,10 @@ if __name__ == "__main__":
 
 from gitfanout import retire, worktree
 from gitfanout._local import Local
-from gitfanout.atomic import read_json
+from gitfanout.atomic import read_json, write_json
 from gitfanout.manager import FanoutError
-from scripts import native_journal
+from scripts import journal_cases, native_journal
+from scripts.journal_cases import Decision as Decision
 
 ROOT = Path(__file__).resolve().parents[1]
 PHASES = {
@@ -54,23 +56,6 @@ def audit(gallina: str) -> None:
     if axioms:
         raise ValueError(f"unexpected assumptions in the journal proof: {axioms}")
     print(f"Rocq checked {len(THEOREMS)} journal theorems without additional axioms.")
-
-
-class Decision(NamedTuple):
-    function: Literal["AcceptBatch", "AcceptResult"]
-    args: tuple[str | bool | int, ...]
-
-    @override
-    def __str__(self) -> str:
-        literals = [str(arg).lower() if isinstance(arg, bool) else str(arg) for arg in self.args]
-        return f"{self.function}({', '.join(literals)})"
-
-    def row(self, resolve: Callable[[str], int]) -> bytes:
-        kind = 1 if self.function == "AcceptBatch" else 2
-        values = [resolve(arg) if isinstance(arg, str) else int(arg) for arg in self.args]
-        if any(not 0 <= value <= 0xFFFF_FFFF for value in values):
-            raise ValueError("journal input exceeds u32")
-        return (" ".join(map(str, [kind, *values])) + "\n").encode("ascii")
 
 
 def evaluator(
@@ -217,6 +202,51 @@ def samples() -> Iterator[dict[str, object]]:
         }
 
 
+def qualify_journals(evaluate: Callable[[Decision], object]) -> None:
+    """Run known-answer JSON controls with the standalone reader and the same evaluator."""
+    with tempfile.TemporaryDirectory(prefix="gitfanout-qualification-") as name:
+        root = Path(name).resolve()
+        path = root / "out" / "fanout" / "sample" / "state.json"
+        outcomes: dict[str, bool] = {}
+        for label, expected, case in journal_cases.mixed_journals(root):
+            write_json(path, case)
+            before = path.read_bytes()
+            actual = compare(read_json(path), path, evaluate)
+            if actual != expected or before != path.read_bytes():
+                raise ValueError(f"unexpected journal outcome or write for {label}")
+            outcomes[label] = actual
+        if set(outcomes.values()) != {False, True}:
+            raise ValueError("missing journal acceptance or rejection witnesses")
+        print(f"Mixed ownership matched {len(outcomes)} journal controls.")
+
+
+def qualify_changes(root: Path, source: bytes, evaluate: Callable[[Decision], object]) -> None:
+    """Compile changed rules and require an observable false acceptance from each."""
+    changes = (
+        (b" && revisionsAgree", Decision("AcceptBatch", (5, False, 1, 1, 1))),
+        (b" && validRevision", Decision("AcceptResult", (True, 1, True, True, False))),
+    )
+    for guard, witness in changes:
+        if source.count(guard) != 1 or evaluate(witness) is not False:
+            raise ValueError(f"invalid control for {witness}")
+        changed = source.replace(guard, b"")
+        modified = evaluator(root, changed)
+        if modified(witness) is not True:
+            raise ValueError(f"evaluator missed the changed rule for {witness}")
+        output = native_journal.lower_and_run(root, changed, witness.row(int))
+        if output != b"1\n":
+            raise ValueError(f"native control failed to expose the changed rule for {witness}")
+    oversized = Decision("AcceptBatch", (5, True, 2**32, 0, 0))
+    try:
+        evaluate(oversized)
+    except ValueError as exc:
+        if str(exc) != "journal input exceeds u32":
+            raise
+    else:
+        raise ValueError("native argument outside u32 passed projection")
+    print("Detected both missing revision guards after native compilation. Overflow refused.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
@@ -235,11 +265,22 @@ def main() -> int:
     parser.add_argument(
         "--native", action="store_true", help="replay decisions as native C11 on Linux or WSL"
     )
+    parser.add_argument(
+        "--qualify",
+        action="store_true",
+        help="require proofs, independent decision tables, controls and C11 replay",
+    )
     args = parser.parse_args()
     try:
         source = (ROOT / "holdfast" / "Journal.hf").read_bytes()
-        native: dict[bytes, bool] | None = {} if args.native else None
-        evaluate = evaluator(args.holdfast_root, source, prove=args.prove, native=native)
+        root = args.holdfast_root.resolve()
+        native: dict[bytes, bool] | None = {} if args.native or args.qualify else None
+        evaluate = evaluator(root, source, prove=args.prove or args.qualify, native=native)
+        if args.qualify and native is not None:
+            print(f"Journal.hf SHA256 {hashlib.sha256(source).hexdigest()}")
+            journal_cases.check_matrix(evaluate, native)
+            qualify_journals(evaluate)
+            qualify_changes(root, source, evaluate)
         results = [compare(case, SAMPLE, evaluate) for case in samples()]
         print(f"HoldFast and GitFanout agree on {len(results)} journals ({sum(results)} accepted).")
         rejected = False
@@ -249,7 +290,9 @@ def main() -> int:
             print(f"{path} {'accepted' if accepted else 'rejected'} by both readers.")
             rejected |= not accepted
         if native is not None:
-            native_journal.check(args.holdfast_root.resolve(), source, native)
+            native_journal.check(root, source, native, qualify=args.qualify)
+        if args.qualify and not rejected:
+            print("HoldFast journal qualification passed.")
     except (
         AssertionError,
         ImportError,
