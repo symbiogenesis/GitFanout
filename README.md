@@ -168,7 +168,7 @@ It covers interrupted and complete batches, including host-managed workers,
 unknown results and mismatched revisions. Python still reads JSON, checks
 the surrounding schema and turns paths, branches and commit IDs into facts.
 
-Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/fd5e1735f4cf0bdedf55702de460873c8f197775)
+Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/a16705d9bdc6b65fe7b5f6cc78e80e6c4aa28b6a)
 with its Python 3.15.3 environment and checked parser set up. The comparison
 imports code from the supplied checkout. From this repository, replace
 `HOLDFAST` with that checkout's path. The optional second example also reads
@@ -186,6 +186,40 @@ rejected at least one journal. Exit 2 signals a disagreement or an input
 or tool error. The comparison never executes journal commands or changes
 worktrees. The installed CLI and bootstrap keep using Python alone for
 these decisions.
+
+### Qualify the journal decisions
+
+Use Linux or WSL with the [proof environment](#prove-the-journal-decisions)
+and a C11 compiler named `cc`. Run from this checkout with the trusted
+HoldFast checkout's locked Python environment.
+
+```console
+python3 -B scripts/check_holdfast.py --holdfast-root HOLDFAST --qualify
+```
+
+This command requires both the proof audit and the
+[native replay](#run-the-journal-decisions-natively). It prints SHA-256
+digests of the original source, the represented HoldFast source and the
+lowered C. The [decision table](scripts/journal_cases.py) supplies expected
+verdicts independently of both the Python reader and the HoldFast rules.
+
+- The table crosses all Boolean inputs with every named phase or
+  disposition, zero, the next unrecognized code and the largest `u32`.
+  Each of the three counts ranges over zero, one and the two largest
+  `u32` values. These representatives cover every ordering and equality
+  pattern of the counts, including tests against zero.
+- Temporary standalone JSON journals pair a worker on a branch with a
+  detached, host-managed checkout. The check requires the expected
+  decisions for completion, interruption and inconsistent results.
+  Repeat `--journal` to include existing standalone journals.
+- Two temporary variants each drop one revision guard. Each must compile
+  and accept a case the original rejects in both the evaluator and the
+  native driver. An oversized argument, changed receipt hashes and
+  shortened, extended or altered replies must all be refused.
+
+Qualification covers these decision classes and controls. It cannot establish
+correct translation or native execution for every possible input, or
+authorize removal of a real worktree.
 
 ### Run the journal decisions natively
 
@@ -214,7 +248,7 @@ compiler. The Rocq theorems cover the natural-number predicates only.
 ### Prove the journal decisions
 
 From Linux or WSL, use the trusted checkout's locked Python environment,
-checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/fd5e1735f4cf0bdedf55702de460873c8f197775/tools/README.md#native-tooling).
+checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/a16705d9bdc6b65fe7b5f6cc78e80e6c4aa28b6a/tools/README.md#native-tooling).
 Run from the GitFanout root with a Linux path for `HOLDFAST`.
 
 ```console
