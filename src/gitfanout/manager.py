@@ -14,10 +14,16 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict, cast
 
-from . import retire, worktree
+from . import _journal, retire, worktree
 from .atomic import read_json, write_json
 
-_STATUSES = frozenset({"initialized", "integrating", "integrated", "retiring", "complete"})
+_STATUSES = frozenset(_journal.PHASES)
+_JOURNAL_ERRORS = {
+    "1": "missing or inconsistent validated revision",
+    "2": "invalid retirement journal",
+    "3": "retirement journal refers to an unknown worker",
+    "4": "completed batch has unfinished workers",
+}
 _MISSING = sentinel("_MISSING")
 
 
@@ -268,8 +274,18 @@ def _digest(target: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _decision(row: str, *facts: bool) -> bool:
+    """Read a HoldFast truth table in declaration order."""
+    index = 0
+    for fact in facts:
+        index = (index << 1) + fact
+    return row[index] == "1"
+
+
 def _check_edits(paths: list[str], message: str | None) -> None:
-    if bool(paths) != (message is not None) or (message is not None and not message.strip()):
+    if not _decision(
+        _journal.EDIT, bool(paths), message is not None, bool((message or "").strip())
+    ):
         raise FanoutError("--path and --message must be supplied together")
 
 
@@ -339,7 +355,15 @@ def _commit_edits(root: Path, names: list[str], message: str) -> None:
         _git(root, "--literal-pathspecs", "commit", "-m", message, "--", *names)
 
 
-def _validate_workers(root: Path, value: dict[str, object]) -> None:
+def _batch_error(column: int, workers: int, results: int, known: int) -> None:
+    """Preserve zero, ordering and equality while indexing the HoldFast decision table."""
+    rank = {count: n for n, count in enumerate(sorted({0, workers, results, known}))}
+    code = _journal.BATCH[rank[workers], rank[results], rank[known]][column]
+    if code != "0":
+        raise FanoutError(_JOURNAL_ERRORS.get(code, "invalid journal diagnostic"))
+
+
+def _validate_workers(root: Path, value: dict[str, object], column: int) -> None:
     lanes = value.get("lanes")
     if not isinstance(lanes, list):
         raise FanoutError("invalid batch lanes")
@@ -349,27 +373,25 @@ def _validate_workers(root: Path, value: dict[str, object]) -> None:
         raise FanoutError("duplicate or self-referential worker")
 
     retired = value.get("retired")
-    if not isinstance(retired, dict) or (
-        retired and value["status"] not in {"retiring", "complete"}
-    ):
+    if not isinstance(retired, dict):
         raise FanoutError("invalid retirement journal")
     by_path = {record.path: record for record in records}
-    if not retired.keys() <= by_path.keys():
-        raise FanoutError("retirement journal refers to an unknown worker")
-    if value["status"] == "complete" and retired.keys() != by_path.keys():
-        raise FanoutError("completed batch has unfinished workers")
+    known = sum(path in by_path for path in retired)
+    _batch_error(column, len(records), len(retired), known)
     for path, record in by_path.items():
         if path not in retired:
             continue
         result = retired.get(path)
-        expected = "retired" if record.owned else "retained-host-managed"
-        if (
-            not isinstance(result, dict)
-            or result.get("status") != expected
-            or result.get("path") != path
-            or result.get("branch", _MISSING) != record.branch
-            or (record.owned and not worktree.is_commit_id(result.get("revision")))
-        ):
+        if not isinstance(result, dict) or not isinstance(status := result.get("status"), str):
+            raise FanoutError(f"invalid retirement result for {path}")
+        row = _journal.RESULT.get(status)
+        index = (
+            8 * record.owned
+            + 4 * (result.get("path") == path)
+            + 2 * (result.get("branch", _MISSING) == record.branch)
+            + worktree.is_commit_id(result.get("revision"))
+        )
+        if row is None or row[index] != "1":
             raise FanoutError(f"invalid retirement result for {path}")
 
 
@@ -422,17 +444,16 @@ class Manager[B: Batch]:
         for key in ("revision", "validated_revision"):
             if key in value and not worktree.is_commit_id(value[key]):
                 raise ValueError(f"invalid local {key}")
-        if (
-            self.policy == "gitfanout"
-            and status in {"retiring", "complete"}
-            and ("revision" not in value or value["revision"] != value.get("validated_revision"))
-        ):
-            raise FanoutError("missing or inconsistent validated revision")
+        phase = _journal.PHASES.get(status, _journal.LEGACY)
+        agreed = "revision" in value and value["revision"] == value.get("validated_revision")
+        column = 4 * phase + 2 * (self.policy != "gitfanout") + agreed
+        # Check revision errors before the optional lists, even for a malformed journal.
+        _batch_error(column, 0, 0, 0)
         for key in ("deferred", "changed_paths"):
             items = value.get(key, [] if key == "changed_paths" else None)
             if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
                 raise ValueError(f"invalid batch {key} list")
-        _validate_workers(root, value)
+        _validate_workers(root, value, column)
         state = cast("B", value)
         self.validate_options(state)
         return state
@@ -540,9 +561,11 @@ class Manager[B: Batch]:
     def settle(self, root: Path, state: B, path: Path, args: BatchArgs) -> str:
         if path != root / "out" / "fanout" / state["batch"] / "state.json":
             raise FanoutError("unexpected batch path")
-        if state["status"] == "retiring" and not args.path and args.message is None:
+        facts = (state["status"] == "retiring", bool(args.path), args.message is not None)
+        if _decision(_journal.INSPECT, *facts):
             head = _git(root, "rev-parse", "HEAD")
-            if state.get("revision") == state.get("validated_revision") == head:
+            checked = state.get("validated_revision")
+            if _decision(_journal.REUSE, *facts, state.get("revision") == checked, checked == head):
                 _clean(root)
                 return head
         revision = self._prepare(root, args.path, args.message)

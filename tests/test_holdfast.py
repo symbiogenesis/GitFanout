@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from gitfanout import manager
+from gitfanout import _journal, manager
 from gitfanout.atomic import write_json
 from scripts import check_holdfast as replay
 from scripts import journal_cases, native_journal
@@ -165,6 +165,8 @@ class QualificationTests(unittest.TestCase):
         with (
             patch("sys.argv", ["check_holdfast.py", "--holdfast-root", ".", "--qualify"]),
             patch.object(replay, "evaluator") as setup,
+            patch.object(replay.generate_journal, "verify"),
+            patch.object(native_journal, "check_installed"),
             patch.object(journal_cases, "check_matrix"),
             patch.object(replay, "qualify_journals"),
             patch.object(replay, "qualify_changes"),
@@ -180,3 +182,82 @@ class QualificationTests(unittest.TestCase):
         self.assertIs(setup.call_args.kwargs["native"], native.call_args.args[2])
         self.assertTrue(native.call_args.kwargs["qualify"])
         self.assertNotIn("qualification passed", str(log.call_args_list))
+
+
+class InstalledJournalTests(unittest.TestCase):
+    def test_all_installed_cells_against_independent_decisions(self) -> None:
+        source = (replay.ROOT / "holdfast" / "Journal.hf").read_bytes()
+        self.assertEqual(_journal.SOURCE_SHA256, hashlib.sha256(source).hexdigest())
+        reference = dict(journal_cases.matrix())
+        counts = journal_cases.COUNTS
+        self.assertEqual(len(_journal.BATCH), 12)
+        self.assertEqual(len(_journal.RESULT), 2)
+        for (workers, results, known), row in _journal.BATCH.items():
+            self.assertEqual(len(row), 24)
+            for column, code in enumerate(row):
+                phase = column // 4 + 1
+                call = replay.Decision(
+                    "AcceptBatch",
+                    (
+                        1 if phase == 6 else phase,
+                        bool(column % 4),
+                        counts[workers],
+                        counts[results],
+                        counts[known],
+                    ),
+                )
+                self.assertEqual(code == "0", reference[call], call)
+                if reference[call]:
+                    manager._batch_error(column, counts[workers], counts[results], counts[known])
+                else:
+                    with self.assertRaises(manager.FanoutError):
+                        manager._batch_error(
+                            column, counts[workers], counts[results], counts[known]
+                        )
+        for name, status in (("retired", 1), ("retained-host-managed", 2)):
+            self.assertEqual(len(_journal.RESULT[name]), 16)
+            for i, code in enumerate(_journal.RESULT[name]):
+                call = replay.Decision(
+                    "AcceptResult", (bool(i & 8), status, bool(i & 4), bool(i & 2), bool(i & 1))
+                )
+                self.assertEqual(code == "1", reference[call], call)
+
+    def test_project_revision_and_historical_phases(self) -> None:
+        class Project(manager.Manager[manager.Batch]):
+            policy = "project"
+            legacy_statuses = frozenset({"published"})
+
+        _, _, case = next(journal_cases.mixed_journals(replay.ROOT))
+        case["policy"] = Project.policy
+        del case["validated_revision"]
+        Project()._validated(case, replay.SAMPLE, replay.ROOT)
+        case["status"] = "published"
+        with self.assertRaisesRegex(manager.FanoutError, "invalid retirement journal"):
+            Project()._validated(case, replay.SAMPLE, replay.ROOT)
+        case["retired"] = {}
+        Project()._validated(case, replay.SAMPLE, replay.ROOT)
+        case["policy"] = "gitfanout"
+        with self.assertRaisesRegex(manager.FanoutError, "invalid batch status"):
+            replay.Local([])._validated(case, replay.SAMPLE, replay.ROOT)
+
+    def test_regeneration_rejects_stale_data(self) -> None:
+        with (
+            patch.object(replay.generate_journal, "table", return_value=b"different"),
+            self.assertRaisesRegex(ValueError, "differs from HoldFast"),
+        ):
+            replay.generate_journal.verify(b"source")
+
+    def test_resume_and_edit_decisions_cover_all_inputs(self) -> None:
+        for table, width, accepting in (
+            (_journal.RESUME, 2, {1, 2, 3}),
+            (_journal.EDIT, 3, {0, 1, 7}),
+            (_journal.INSPECT, 3, {4}),
+            (_journal.REUSE, 5, {19}),
+        ):
+            self.assertEqual(len(table), 2**width)
+            for index in range(2**width):
+                facts = tuple(ch == "1" for ch in f"{index:0{width}b}")
+                self.assertEqual(manager._decision(table, *facts), index in accepting)
+        for paths, message in (([], "summary"), (["source"], None), (["source"], " \t")):
+            with self.assertRaisesRegex(manager.FanoutError, "supplied together"):
+                manager._check_edits(paths, message)

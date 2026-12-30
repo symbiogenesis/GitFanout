@@ -158,22 +158,48 @@ follow [batch recovery](#recovering-a-batch) and repeat the exact `--check`
 arguments with `finish`. Coordinate with other integrators before editing
 `main` or resuming a batch. Leave their worktrees and branches in place.
 
-## Compare retirement decisions with HoldFast
+## HoldFast journal decisions
 
-The development [HoldFast module](holdfast/Journal.hf) decides whether a
-standalone journal's phase, validated revision, retirement coverage and
-worker results agree. The [comparison](scripts/check_holdfast.py) runs
-these decisions against the same in-memory journals as the Python reader.
-It covers interrupted and complete batches, including host-managed workers,
-unknown results and mismatched revisions. Python still reads JSON, checks
-the surrounding schema and turns paths, branches and commit IDs into facts.
+[Journal.hf](holdfast/Journal.hf) owns the batch and worker retirement
+rules for journal validation, resume and paired edit options. The [generator](scripts/generate_journal.py)
+evaluates HoldFast for each decision class and writes
+[the installed data](src/gitfanout/_journal.py). The module contains
+constants only. It ships in the standard Python package and in the same
+verified source cache as the manager. Reading a journal needs no compiler,
+additional process, network request or native extension.
 
-Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/a16705d9bdc6b65fe7b5f6cc78e80e6c4aa28b6a)
-with its Python 3.15.3 environment and checked parser set up. The comparison
-imports code from the supplied checkout. From this repository, replace
-`HOLDFAST` with that checkout's path. The optional second example also reads
-a local journal in its original location. Use the same OS that wrote it so
-the recorded paths have their original meaning.
+The [manager](src/gitfanout/manager.py) validates the schema, parses commit
+IDs and gathers path, branch and ownership facts. It ranks zero, the worker
+count, the result count and the number of known results in increasing order.
+This preserves equality and ordering for arbitrary batch sizes. The rank
+tuple selects a row. The phase, validation policy and revision agreement
+select the diagnostic. An absent branch field differs from an explicit null
+branch on a detached worker. A project manager can delegate revision checks
+to its own policy and register historical phases with no retirement results.
+
+HoldFast also decides when a resumed check command must match, when a path
+requires a nonblank message and when GitFanout may reuse earlier validation.
+Only an interrupted retirement with no explicit edits probes the current
+revision for reuse. Both saved revisions must match it. The manager still
+checks cleanliness before proceeding.
+
+Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/8c51060823a48fb9c9885561b3b360e6e3a0756e)
+with its Python 3.15.3 environment and checked parser set up. The developer
+commands import code from this checkout. Replace `HOLDFAST` with its path.
+After changing the HoldFast rules, run the generator from GitFanout, review
+the data diff and [qualify the result](#qualify-the-journal-decisions).
+The generator works even when the data module is missing.
+
+```console
+python -B scripts/generate_journal.py --holdfast-root HOLDFAST
+```
+
+### Compare the installed decisions
+
+The [comparison](scripts/check_holdfast.py) evaluates the source directly
+and checks the installed reader on in-memory standalone journals.
+The second example also reads a journal in its original location. Use the
+same OS that wrote it so the recorded paths have their original meaning.
 
 ```console
 python -B scripts/check_holdfast.py --holdfast-root HOLDFAST
@@ -184,8 +210,7 @@ Repeat `--journal` to compare several standalone batches. Exit 0 means
 agreement and acceptance of all supplied journals. Exit 1 means both readers
 rejected at least one journal. Exit 2 signals a disagreement or an input
 or tool error. The comparison never executes journal commands or changes
-worktrees. The installed CLI and bootstrap keep using Python alone for
-these decisions.
+worktrees.
 
 ### Qualify the journal decisions
 
@@ -197,7 +222,9 @@ HoldFast checkout's locked Python environment.
 python3 -B scripts/check_holdfast.py --holdfast-root HOLDFAST --qualify
 ```
 
-This command requires both the proof audit and the
+This command regenerates the data in memory and rejects any byte difference.
+It compares every installed cell with compiled HoldFast, including resume,
+edit pairing, delegated revision checks and historical phases. It also requires the proof audit and the
 [native replay](#run-the-journal-decisions-natively). It prints SHA-256
 digests of the original source, the represented HoldFast source and the
 lowered C. The [decision table](scripts/journal_cases.py) supplies expected
@@ -248,7 +275,7 @@ compiler. The Rocq theorems cover the natural-number predicates only.
 ### Prove the journal decisions
 
 From Linux or WSL, use the trusted checkout's locked Python environment,
-checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/a16705d9bdc6b65fe7b5f6cc78e80e6c4aa28b6a/tools/README.md#native-tooling).
+checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/8c51060823a48fb9c9885561b3b360e6e3a0756e/tools/README.md#native-tooling).
 Run from the GitFanout root with a Linux path for `HOLDFAST`.
 
 ```console
@@ -260,6 +287,9 @@ evaluates. It compiles the translation and the [journal theorems](holdfast/Journ
 without the Rocq cache, audits their assumptions and runs `rocqchk`.
 The theorems fix the phase and disposition codes and characterize both
 acceptance decisions in both directions for all natural numbers and Booleans.
+They also show that a zero diagnostic means acceptance and that preserving
+the order and equality of counts preserves acceptance. The resume and
+edit theorems characterize every combination of the supplied flags.
 
 - Early phases require no results. Retirement and completion require
   matching revisions. All results must be known and fit the worker count.

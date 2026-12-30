@@ -60,4 +60,48 @@ Proof.
   split; [exact validated | intro x; split; [apply covered | apply exactKeys]].
 Qed.
 
+(* The installed table carries a diagnostic code. Only zero authorizes acceptance. *)
+Theorem batch_code_spec : forall phase delegated agreed workers results known,
+  f_BatchCode phase delegated agreed workers results known = 0 <->
+  f_AcceptBatch (if phase =? 6 then 1 else phase)
+                (delegated || agreed) workers results known = true.
+Proof.
+  intros. unfold f_BatchCode, f_CanonicalPhase, c_Legacy, c_Initialized.
+  cbv zeta. destruct (f_AcceptBatch _ _ _ _ _); [easy |].
+  repeat match goal with | |- context [if ?b then _ else _] => destruct b end;
+    split; discriminate.
+Qed.
+
+(* Canonicalizing the counts preserves exactly the comparisons in the postcondition. *)
+Theorem batch_shape : forall phase delegated agreed w r k w' r' k',
+  (r = 0 <-> r' = 0) -> (r = k <-> r' = k') ->
+  (r <= w <-> r' <= w') -> (r = w <-> r' = w') ->
+  (f_BatchCode phase delegated agreed w r k = 0 <->
+   f_BatchCode phase delegated agreed w' r' k' = 0).
+Proof. intros. rewrite !batch_code_spec, !batch_spec. tauto. Qed.
+
+Theorem resume_spec : forall done same,
+  f_CanResume done same = true <-> done = true \/ same = true.
+Proof. destruct done, same; cbn; intuition discriminate. Qed.
+
+Theorem edit_spec : forall paths message nonblank,
+  f_CanEdit paths message nonblank = true <->
+  (paths = false /\ message = false) \/
+  (paths = true /\ message = true /\ nonblank = true).
+Proof. destruct paths, message, nonblank; cbn; intuition discriminate. Qed.
+
+Theorem inspect_spec : forall retiring paths message,
+  f_InspectHead retiring paths message = true <->
+  retiring = true /\ paths = false /\ message = false.
+Proof. destruct retiring, paths, message; cbn; intuition discriminate. Qed.
+
+Theorem reuse_spec : forall retiring paths message same current,
+  f_CanReuse retiring paths message same current = true <->
+  retiring = true /\ paths = false /\ message = false /\ same = true /\ current = true.
+Proof.
+  intros. change (f_CanReuse retiring paths message same current)
+    with (f_InspectHead retiring paths message && same && current).
+  rewrite !andb_true_iff, inspect_spec. tauto.
+Qed.
+
 End JournalProof.

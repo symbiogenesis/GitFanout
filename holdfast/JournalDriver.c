@@ -19,10 +19,23 @@ int main(void)
             verdict = AcceptBatch(a, b, c, d, e);
         } else if (kind == 2 && a <= 1U && c <= 1U && d <= 1U && e <= 1U) {
             verdict = AcceptResult(a, b, c, d, e);
+        } else if (kind == 3 && b <= 3U) {
+            unsigned int code = BatchCode(a, b >> 1, b & 1U, c, d, e);
+            if (code > 4U) {
+                return 1;
+            }
+            verdict = (int)code;
+        } else if (kind >= 4 && kind <= 7 && (a | b | c | d | e) <= 1U) {
+            switch (kind) {
+                case 4: verdict = CanResume(a, b); break;
+                case 5: verdict = CanEdit(a, b, c); break;
+                case 6: verdict = InspectHead(a, b, c); break;
+                default: verdict = CanReuse(a, b, c, d, e); break;
+            }
         } else {
             return 1;
         }
-        if ((verdict != 0 && verdict != 1) || printf("%d\n", verdict) < 0) {
+        if ((kind != 3 && verdict != 0 && verdict != 1) || printf("%d\n", verdict) < 0) {
             return 1;
         }
     }

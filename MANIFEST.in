@@ -7,3 +7,4 @@ include holdfast/JournalProofs.v
 include holdfast/JournalDriver.c
 include scripts/native_journal.py
 include scripts/journal_cases.py
+include scripts/generate_journal.py

@@ -116,6 +116,35 @@ def check(root: Path, source: bytes, cases: dict[bytes, bool], *, qualify: bool 
     print(f"Native C11 agreed with the evaluator on {len(cases)} distinct journal decisions.")
 
 
+def check_installed(root: Path, source: bytes) -> None:
+    """Replay all installed diagnostics, including project policies and historical phases."""
+    from gitfanout import _journal
+
+    rows = []
+    expected = []
+    for (workers, results, known), codes in _journal.BATCH.items():
+        for column, code in enumerate(codes):
+            phase, flags = divmod(column, 4)
+            rows.append(f"3 {phase + 1} {flags} {workers} {results} {known}\n")
+            expected.append(f"{code}\n")
+    for disposition, name in enumerate(("retired", "retained-host-managed"), 1):
+        for column, code in enumerate(_journal.RESULT[name]):
+            owned, path, branch, valid = f"{column:04b}"
+            rows.append(f"2 {owned} {disposition} {path} {branch} {valid}\n")
+            expected.append(f"{code}\n")
+    for kind, codes in enumerate(
+        (_journal.RESUME, _journal.EDIT, _journal.INSPECT, _journal.REUSE), 4
+    ):
+        width = len(codes).bit_length() - 1
+        for column, code in enumerate(codes):
+            flags = f"{column:0{width}b}".ljust(5, "0")
+            rows.append(f"{kind} {' '.join(flags)}\n")
+            expected.append(f"{code}\n")
+    actual = lower_and_run(root, source, "".join(rows).encode("ascii"))
+    verify_output(actual, "".join(expected).encode("ascii"))
+    print(f"Native replay matched all {len(rows)} installed cells.")
+
+
 def verify_output(output: bytes, expected: bytes) -> None:
     if output != expected:
         raise ValueError("native journal decisions differ from the HoldFast evaluator")

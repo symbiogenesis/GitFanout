@@ -20,20 +20,25 @@ from gitfanout import retire, worktree
 from gitfanout._local import Local
 from gitfanout.atomic import read_json, write_json
 from gitfanout.manager import FanoutError
-from scripts import journal_cases, native_journal
+from scripts import generate_journal, journal_cases, native_journal
 from scripts.journal_cases import Decision as Decision
 
 ROOT = Path(__file__).resolve().parents[1]
-PHASES = {
-    "initialized": "Initialized",
-    "integrating": "Integrating",
-    "integrated": "Integrated",
-    "retiring": "Retiring",
-    "complete": "Complete",
-}
-DISPOSITIONS = {"retired": "Retired", "retained-host-managed": "Retained"}
+PHASES = generate_journal.PHASES
+DISPOSITIONS = generate_journal.DISPOSITIONS
 SAMPLE = ROOT / "out" / "fanout" / "sample" / "state.json"
-THEOREMS = ("phase_codes", "batch_spec", "result_spec", "completed_workers")
+THEOREMS = (
+    "phase_codes",
+    "batch_spec",
+    "result_spec",
+    "completed_workers",
+    "batch_code_spec",
+    "batch_shape",
+    "resume_spec",
+    "edit_spec",
+    "inspect_spec",
+    "reuse_spec",
+)
 
 
 def audit(gallina: str) -> None:
@@ -278,6 +283,9 @@ def main() -> int:
         evaluate = evaluator(root, source, prove=args.prove or args.qualify, native=native)
         if args.qualify and native is not None:
             print(f"Journal.hf SHA256 {hashlib.sha256(source).hexdigest()}")
+            generate_journal.verify(source)
+            native_journal.check_installed(root, source)
+            print("Installed journal data matches all HoldFast decisions.")
             journal_cases.check_matrix(evaluate, native)
             qualify_journals(evaluate)
             qualify_changes(root, source, evaluate)
