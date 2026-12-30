@@ -4,3 +4,5 @@ include docs/worktree-tools.md
 include scripts/check_holdfast.py
 include holdfast/Journal.hf
 include holdfast/JournalProofs.v
+include holdfast/JournalDriver.c
+include scripts/native_journal.py

@@ -9,13 +9,14 @@ from unittest.mock import Mock, patch
 from gitfanout import manager
 from gitfanout.atomic import write_json
 from scripts import check_holdfast as replay
+from scripts import native_journal
 
 
 class JournalReplayTests(unittest.TestCase):
     def test_samples_cover_the_manager_and_preserve_result_identity(self) -> None:
         self.assertEqual(replay.PHASES.keys(), manager._STATUSES)
         calls = {
-            call for case in replay.samples() for call in replay.decisions(case, replay.SAMPLE)
+            str(call) for case in replay.samples() for call in replay.decisions(case, replay.SAMPLE)
         }
         self.assertIn("AcceptBatch(Retiring, true, 2, 1, 1)", calls)
         self.assertIn("AcceptBatch(Complete, true, 2, 2, 1)", calls)
@@ -44,7 +45,7 @@ class JournalReplayTests(unittest.TestCase):
                 self.assertTrue(replay.compare(replay.read_json(path), path, lambda _: True))
             self.assertEqual(path.read_bytes(), original)
             with self.assertRaisesRegex(ValueError, "missing HoldFast toolchain"):
-                replay.evaluator(root)
+                replay.evaluator(root, b"")
 
     def test_proof_binds_the_translation_and_rejects_axioms(self) -> None:
         ledger = Mock()
@@ -81,3 +82,29 @@ class JournalReplayTests(unittest.TestCase):
             ):
                 self.assertEqual(replay.main(), 1)
             self.assertEqual(evaluate.call_count, 2)
+
+    def test_projection_preserves_comments_and_checks_u32(self) -> None:
+        source = b"public const Nat Initial = 1; // Nat 12\n"
+        self.assertEqual(
+            native_journal.machine_source(source),
+            b"public const u32 Initial = 1u32; // Nat 12\n",
+        )
+        codes = {"Complete": 5}
+        maximum = replay.Decision("AcceptBatch", ("Complete", True, 2**32 - 1, 0, 0))
+        self.assertEqual(maximum.row(codes.__getitem__), b"1 5 1 4294967295 0 0\n")
+        overflow = replay.Decision("AcceptBatch", (1, False, 2**32, 0, 0))
+        with self.assertRaisesRegex(ValueError, "u32"):
+            overflow.row(codes.__getitem__)
+
+    def test_native_disagreement_or_missing_results_fail(self) -> None:
+        cases = {b"1 1 0 0 0 0\n": True, b"2 0 1 1 1 1\n": False}
+        with patch("sys.platform", "linux"):
+            for output in (b"1\n1\n", b"1\n", b"1\n0\n1\n", b"1\n2\n"):
+                with (
+                    self.subTest(output=output),
+                    patch.object(native_journal, "execute", return_value=output),
+                    self.assertRaisesRegex(ValueError, "differ"),
+                ):
+                    native_journal.check(replay.ROOT, b"source", cases)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            native_journal.execute(replay.ROOT, "wrong-source", b"")

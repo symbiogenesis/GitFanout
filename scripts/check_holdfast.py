@@ -9,14 +9,17 @@ from functools import cache
 from importlib import import_module
 from itertools import product
 from pathlib import Path
+from typing import Literal, NamedTuple, override
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    checkout = Path(__file__).resolve().parents[1]
+    sys.path[:0] = [str(checkout / "src"), str(checkout)]
 
 from gitfanout import retire, worktree
 from gitfanout._local import Local
 from gitfanout.atomic import read_json
 from gitfanout.manager import FanoutError
+from scripts import native_journal
 
 ROOT = Path(__file__).resolve().parents[1]
 PHASES = {
@@ -53,7 +56,30 @@ def audit(gallina: str) -> None:
     print(f"Rocq checked {len(THEOREMS)} journal theorems without additional axioms.")
 
 
-def evaluator(root: Path, *, prove: bool = False) -> Callable[[str], object]:
+class Decision(NamedTuple):
+    function: Literal["AcceptBatch", "AcceptResult"]
+    args: tuple[str | bool | int, ...]
+
+    @override
+    def __str__(self) -> str:
+        literals = [str(arg).lower() if isinstance(arg, bool) else str(arg) for arg in self.args]
+        return f"{self.function}({', '.join(literals)})"
+
+    def row(self, resolve: Callable[[str], int]) -> bytes:
+        kind = 1 if self.function == "AcceptBatch" else 2
+        values = [resolve(arg) if isinstance(arg, str) else int(arg) for arg in self.args]
+        if any(not 0 <= value <= 0xFFFF_FFFF for value in values):
+            raise ValueError("journal input exceeds u32")
+        return (" ".join(map(str, [kind, *values])) + "\n").encode("ascii")
+
+
+def evaluator(
+    root: Path,
+    source: bytes,
+    *,
+    prove: bool = False,
+    native: dict[bytes, bool] | None = None,
+) -> Callable[[Decision], object]:
     if prove and sys.platform != "linux":
         raise ValueError("--prove requires Linux or WSL with the HoldFast Rocq switch")
     tools = root.resolve() / "tools"
@@ -64,19 +90,30 @@ def evaluator(root: Path, *, prove: bool = False) -> Callable[[str], object]:
     pure = import_module("toolchain")
     if pure.__file__ != str(package):
         raise ValueError("a different HoldFast toolchain is loaded")
-    source = (ROOT / "holdfast" / "Journal.hf").read_bytes()
 
     if prove:
         audit(pure.translate(source).gallina)
 
     @cache
-    def evaluate(expression: str) -> object:
-        return pure.evaluate(source, expression, "bool").value
+    def resolve(name: str) -> int:
+        code = pure.evaluate(source, name, "Nat").value
+        if type(code) is not int:
+            raise ValueError(f"invalid HoldFast code for {name}")
+        return code
+
+    @cache
+    def evaluate(call: Decision) -> object:
+        result = pure.evaluate(source, str(call), "bool").value
+        if native is not None and type(result) is bool:
+            row = call.row(resolve)
+            if native.setdefault(row, result) != result:
+                raise ValueError(f"native projection conflates distinct decisions at {call}")
+        return result
 
     return evaluate
 
 
-def decisions(value: dict[str, object], path: Path) -> Iterator[str]:
+def decisions(value: dict[str, object], path: Path) -> Iterator[Decision]:
     """Keep JSON, handoff identities and commit spelling in Python. Pass only facts to HoldFast."""
     if len(path.parents) < 4:
         raise ValueError("expected a journal in its original batch directory")
@@ -90,27 +127,24 @@ def decisions(value: dict[str, object], path: Path) -> Iterator[str]:
     status = value.get("status")
     if not isinstance(retired, dict) or not isinstance(status, str):
         raise FanoutError("expected a retirement object and a batch status string")
-    phase = PHASES.get(status, "0")
+    phase = PHASES.get(status, 0)
     same = "revision" in base and base["revision"] == base.get("validated_revision")
     known = sum(lane.path in retired for lane in lanes)
-    yield f"AcceptBatch({phase}, {str(same).lower()}, {len(lanes)}, {len(retired)}, {known})"
+    yield Decision("AcceptBatch", (phase, same, len(lanes), len(retired), known))
     for lane in lanes:
         if lane.path not in retired:
             continue
         item = retired.get(lane.path)
         if not isinstance(item, dict) or not isinstance(outcome := item.get("status"), str):
             raise FanoutError("expected a retirement result with a status string")
-        disposition = DISPOSITIONS.get(outcome, "0")
+        disposition = DISPOSITIONS.get(outcome, 0)
         matches = item.get("path") == lane.path
         branch = "branch" in item and item.get("branch") == lane.branch
         revision = worktree.is_commit_id(item.get("revision"))
-        yield (
-            f"AcceptResult({str(lane.owned).lower()}, {disposition}, {str(matches).lower()}, "
-            f"{str(branch).lower()}, {str(revision).lower()})"
-        )
+        yield Decision("AcceptResult", (lane.owned, disposition, matches, branch, revision))
 
 
-def compare(value: dict[str, object], path: Path, evaluate: Callable[[str], object]) -> bool:
+def compare(value: dict[str, object], path: Path, evaluate: Callable[[Decision], object]) -> bool:
     calls = list(decisions(value, path))
     results = [evaluate(call) for call in calls]
     if any(type(result) is not bool for result in results):
@@ -198,9 +232,14 @@ def main() -> int:
     parser.add_argument(
         "--prove", action="store_true", help="kernel-check journal theorems on Linux or WSL"
     )
+    parser.add_argument(
+        "--native", action="store_true", help="replay decisions as native C11 on Linux or WSL"
+    )
     args = parser.parse_args()
     try:
-        evaluate = evaluator(args.holdfast_root, prove=args.prove)
+        source = (ROOT / "holdfast" / "Journal.hf").read_bytes()
+        native: dict[bytes, bool] | None = {} if args.native else None
+        evaluate = evaluator(args.holdfast_root, source, prove=args.prove, native=native)
         results = [compare(case, SAMPLE, evaluate) for case in samples()]
         print(f"HoldFast and GitFanout agree on {len(results)} journals ({sum(results)} accepted).")
         rejected = False
@@ -209,6 +248,8 @@ def main() -> int:
             accepted = compare(read_json(path), path, evaluate)
             print(f"{path} {'accepted' if accepted else 'rejected'} by both readers.")
             rejected |= not accepted
+        if native is not None:
+            native_journal.check(args.holdfast_root.resolve(), source, native)
     except (
         AssertionError,
         ImportError,
