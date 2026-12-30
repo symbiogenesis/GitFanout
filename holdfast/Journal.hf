@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+module Journal;
+
+// Zero stands for an unrecognized phase or disposition.
+public const Nat Initialized = 1;
+public const Nat Integrating = 2;
+public const Nat Integrated = 3;
+public const Nat Retiring = 4;
+public const Nat Complete = 5;
+
+public bool AcceptBatch(Nat phase, bool revisionsAgree, Nat workers, Nat results, Nat known)
+{
+    let early = phase == Initialized || phase == Integrating || phase == Integrated;
+    let closing = phase == Retiring || phase == Complete;
+    let validProgress = (early && results == 0) || (closing && revisionsAgree);
+    return validProgress && results == known && results <= workers
+        && (phase != Complete || results == workers);
+}
+
+public const Nat Retired = 1;
+public const Nat Retained = 2;
+
+public bool AcceptResult(bool batchOwned, Nat disposition, bool samePath, bool sameBranch,
+                         bool validRevision)
+{
+    let removed = batchOwned && disposition == Retired && validRevision;
+    let kept = !batchOwned && disposition == Retained;
+    return samePath && sameBranch && (removed || kept);
+}
