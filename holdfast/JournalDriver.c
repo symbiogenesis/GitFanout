@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// Receive only projected integer arguments from the comparison.
+#include <limits.h>
+#include <stdio.h>
+#include "journal.c"
+
+_Static_assert(UINT_MAX == 4294967295U, "u32 requires 32-bit unsigned int");
+
+int main(void)
+{
+    unsigned int kind, a, b, c, d, e;
+    int count;
+    while ((count = scanf("%u%u%u%u%u%u", &kind, &a, &b, &c, &d, &e)) != EOF) {
+        if (count != 6) {
+            return 1;
+        }
+        int verdict;
+        if (kind == 1 && b <= 1U) {
+            verdict = AcceptBatch(a, b, c, d, e);
+        } else if (kind == 2 && a <= 1U && c <= 1U && d <= 1U && e <= 1U) {
+            verdict = AcceptResult(a, b, c, d, e);
+        } else {
+            return 1;
+        }
+        if ((verdict != 0 && verdict != 1) || printf("%d\n", verdict) < 0) {
+            return 1;
+        }
+    }
+    return ferror(stdin) || fflush(stdout) == EOF;
+}

@@ -12,6 +12,7 @@ mirror = "LICENSE"
 ".gitattributes" = ["# {}"]
 ".gitignore" = ["# {}"]
 "MANIFEST.in" = ["# {}"]
+".c" = ["// {}"]
 ".hf" = ["// {}"]
 ".py" = ["# {}"]
 ".toml" = ["# {}"]

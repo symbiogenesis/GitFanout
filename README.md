@@ -187,6 +187,30 @@ or tool error. The comparison never executes journal commands or changes
 worktrees. The installed CLI and bootstrap keep using Python alone for
 these decisions.
 
+### Run the journal decisions natively
+
+Add `--native` for a third comparison on a host with a C11 compiler named
+`cc` in Linux or WSL. Windows keeps the journal reader on the host and runs
+the native step with the trusted HoldFast checkout's WSL environment.
+
+```console
+python -B scripts/check_holdfast.py --holdfast-root HOLDFAST --native --journal out/fanout/change-42/state.json
+python3 -B scripts/check_holdfast.py --holdfast-root HOLDFAST --native --prove
+```
+
+The [native comparison](scripts/native_journal.py) specializes the
+comparison-only journal predicates to `u32` because HoldFast's C11 lowering
+requires represented integers. It changes the `Nat` type and decimal literals
+in a temporary copy and refuses arguments outside the unsigned 32-bit range.
+It checks the source and C hashes from HoldFast's lowering receipt and builds
+the [driver](holdfast/JournalDriver.c) in the temporary directory.
+
+The driver receives one row of integers per distinct decision. Every verdict
+must match the HoldFast evaluator, including individual worker results in a
+rejected journal. The Python reader checks the combined journal decision.
+This comparison exercises the machine representation, lowering and host
+compiler. The Rocq theorems cover the natural-number predicates only.
+
 ### Prove the journal decisions
 
 From Linux or WSL, use the trusted checkout's locked Python environment,

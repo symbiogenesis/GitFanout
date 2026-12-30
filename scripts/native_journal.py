@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Lower the journal rules to C11 and check native verdicts in a temporary directory."""
+
+import hashlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from importlib import import_module
+from pathlib import Path
+
+SOURCES = Path(__file__).resolve().parents[1] / "holdfast"
+
+
+def machine_source(source: bytes) -> bytes:
+    """Specialize only the type and decimal tokens of the comparison-only journal predicates."""
+    lines = []
+    for line in source.splitlines(keepends=True):
+        code, marker, comment = line.partition(b"//")
+        code = re.sub(rb"\bNat\b", b"u32", code)
+        code = re.sub(rb"\b([0-9]+)\b", rb"\1u32", code)
+        lines.append(code + marker + comment)
+    return b"".join(lines)
+
+
+def execute(root: Path, digest: str, rows: bytes) -> bytes:
+    """Run in HoldFast's Linux environment with a trusted checkout on the import path."""
+    source = (SOURCES / "Journal.hf").read_bytes()
+    if hashlib.sha256(source).hexdigest() != digest:
+        raise ValueError("HoldFast journal source changed before native execution")
+    compiler = shutil.which("cc")
+    if compiler is None:
+        raise ValueError("native journal check requires a C11 compiler named cc")
+    lowering = import_module("toolchain.sync_lowering")
+    with tempfile.TemporaryDirectory(prefix="gitfanout-native-") as temp:
+        folder = Path(temp)
+        machine = machine_source(source)
+        program = folder / "Journal.hf"
+        program.write_bytes(machine)
+        c_file = folder / "journal.c"
+        receipt = lowering.lower_file(root, program, output_c=c_file)
+        if (
+            receipt["source_sha256"] != hashlib.sha256(machine).hexdigest()
+            or receipt["lowered_c_sha256"] != hashlib.sha256(c_file.read_bytes()).hexdigest()
+        ):
+            raise ValueError("HoldFast receipt differs from the journal source or generated C")
+        driver = folder / "driver.c"
+        driver.write_bytes((SOURCES / "JournalDriver.c").read_bytes())
+        binary = folder / "journal"
+        subprocess.run(  # noqa: S603 - local compiler and fixed flags
+            [compiler, "-std=c11", "-O2", driver, "-o", binary],
+            cwd=folder,
+            check=True,
+            timeout=60,
+        )
+        return subprocess.run(  # noqa: S603 - driver just built in our temporary directory
+            [binary],
+            cwd=folder,
+            input=rows,
+            stdout=subprocess.PIPE,
+            check=True,
+            timeout=30,
+        ).stdout
+
+
+def check(root: Path, source: bytes, cases: dict[bytes, bool]) -> None:
+    if not cases:
+        raise ValueError("no native journal cases")
+    digest = hashlib.sha256(source).hexdigest()
+    rows = b"".join(cases)
+    if sys.platform == "linux":
+        output = execute(root, digest, rows)
+    elif sys.platform == "win32":
+        # Keep the journal reader on Windows. Only numeric arguments cross to the guest.
+        toolenv = import_module("toolchain.toolenv")
+        probe = (
+            "import runpy, subprocess; from pathlib import Path; "
+            "path = subprocess.check_output(['wslpath', '-u', sys.argv[1]], text=True).strip(); "
+            "run = runpy.run_path(path)['execute']; "
+            "sys.stdout.buffer.write(run(Path.cwd(), sys.argv[2], sys.stdin.buffer.read()))"
+        )
+        command = toolenv.wsl_python_command(probe, str(Path(__file__).resolve()), digest)
+        output = subprocess.run(  # noqa: S603 - trusted HoldFast runner and fixed probe
+            command, cwd=root, input=rows, stdout=subprocess.PIPE, check=True, timeout=180
+        ).stdout
+    else:
+        raise ValueError("--native requires Linux or Windows with WSL")
+    expected = b"".join(b"1\n" if verdict else b"0\n" for verdict in cases.values())
+    if output != expected:
+        raise ValueError("native journal decisions differ from the HoldFast evaluator")
+    print(f"Native C11 agreed with the evaluator on {len(cases)} distinct journal decisions.")
