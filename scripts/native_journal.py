@@ -133,12 +133,25 @@ def check_installed(root: Path, source: bytes) -> None:
             rows.append(f"2 {owned} {disposition} {path} {branch} {valid}\n")
             expected.append(f"{code}\n")
     for kind, codes in enumerate(
-        (_journal.RESUME, _journal.EDIT, _journal.INSPECT, _journal.REUSE), 4
+        (
+            _journal.RESUME,
+            _journal.EDIT,
+            _journal.INSPECT,
+            _journal.REUSE,
+            _journal.PREFIX,
+            _journal.BRANCH,
+        ),
+        4,
     ):
         width = len(codes).bit_length() - 1
         for column, code in enumerate(codes):
             flags = f"{column:0{width}b}".ljust(5, "0")
             rows.append(f"{kind} {' '.join(flags)}\n")
+            expected.append(f"{code}\n")
+    for phase, name in enumerate(("prepared", "removing", "removed", "complete"), 1):
+        for column, code in enumerate(_journal.RECOVERY[name]):
+            present, branch = divmod(column, 2)
+            rows.append(f"10 {phase} {present} {branch} 0 0\n")
             expected.append(f"{code}\n")
     actual = lower_and_run(root, source, "".join(rows).encode("ascii"))
     verify_output(actual, "".join(expected).encode("ascii"))

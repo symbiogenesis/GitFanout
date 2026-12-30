@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Never
 
-from . import worktree
+from . import _journal, worktree
 from .atomic import read_json, write_json
 
 
@@ -360,16 +360,17 @@ def _branch_safe(
         return False
     ref = f"refs/heads/{record.branch}"
     current = _git(root, "rev-parse", "--verify", "--quiet", ref, allowed=(0, 1)).decode().strip()
-    if not current:
-        if removing:
-            raise RetirementError("worker branch disappeared before removal")
+    code = _journal.BRANCH[
+        8 * removing + 4 * bool(current) + 2 * (current == record.head) + (current == revision)
+    ]
+    if code == "0":
         return False
-    if current != record.head:
-        raise RetirementError("worker branch changed after handoff")
-    # Before removal, _check_identity just proved ancestry for this exact tip.
-    # Recheck it independently when pruning a branch after removal.
-    if not removing and current != revision:
+    if code == "3":
+        raise RetirementError("worker branch disappeared before removal")
+    if code == "2":
         _git(root, "merge-base", "--is-ancestor", current, revision)
+    elif code != "1":
+        raise RetirementError("worker branch changed after handoff")
     for item in records if records is not None else _registered(root):
         if item.branch == record.branch and (not removing or item.path != record.path):
             raise RetirementError(f"worker branch is checked out at {item.path}")
@@ -438,9 +439,28 @@ def _receipt(path: Path, record: LaneRecord, revision: str) -> dict[str, object]
         raise RetirementError("retirement receipt belongs to another handoff")
     if not worktree.is_commit_id(loaded.get("revision")):
         raise RetirementError("invalid retirement receipt revision")
-    if loaded.get("phase") not in ("prepared", "removing", "removed", "complete"):
-        raise RetirementError("invalid retirement receipt phase")
+    _phase_row(loaded.get("phase"))
     return loaded
+
+
+def _phase_row(phase: object) -> str:
+    if not isinstance(phase, str) or phase not in _journal.RECOVERY:
+        raise RetirementError("invalid retirement receipt phase")
+    return _journal.RECOVERY[phase]
+
+
+def _recovery(phase: object, present: bool, branch: bool) -> tuple[bool, bool]:
+    """Return permission to remove the worker and to recheck the branch for pruning."""
+    code = _phase_row(phase)[2 * present + branch]
+    if code == "4":
+        raise RetirementError("missing worker has no durable removal receipt")
+    if code == "5":
+        raise RetirementError("removed worktree has been recreated")
+    if code == "6":
+        raise RetirementError("retired worker branch has been recreated")
+    if code not in "0123":
+        raise RetirementError("invalid recovery decision")
+    return code in "23", code in "13"
 
 
 def _retained_paths(value: object, *, checkout: Path | None = None) -> list[str]:
@@ -485,15 +505,9 @@ def retire(root: Path, record: LaneRecord, revision: str, archive_root: Path) ->
     records = _registered(root)
     present = _check_identity(root, record, revision, records=records)
     branch_exists = _branch_safe(root, record, revision, removing=present, records=records)
-    if not present and receipt["phase"] == "prepared":
-        raise RetirementError("missing worker has no durable removal receipt")
-    # A name may be reused immediately after removal, even with the very same Git tip.
-    if present and receipt["phase"] in {"removed", "complete"}:
-        raise RetirementError("removed worktree has been recreated")
-    if branch_exists and receipt["phase"] == "complete":
-        raise RetirementError("retired worker branch has been recreated")
+    remove, prune = _recovery(receipt["phase"], present, branch_exists)
     destination.mkdir(parents=True, exist_ok=True)
-    if present:
+    if remove:
         _write(receipt_path, receipt)
         # A resumed native pass no longer finds the outputs an earlier one moved.
         native = _guest(record, batch, root)
@@ -526,11 +540,7 @@ def retire(root: Path, record: LaneRecord, revision: str, archive_root: Path) ->
         _git(root, "worktree", "remove", "--", record.path)
         receipt["phase"] = "removed"
         _write(receipt_path, receipt)
-    if (
-        record.branch is not None
-        and branch_exists
-        and _branch_safe(root, record, revision, removing=False)
-    ):
+    if prune and record.branch is not None and _branch_safe(root, record, revision, removing=False):
         _git(root, "branch", "-d", "--", record.branch)
     receipt.update({"phase": "complete", "revision": revision})
     _write(receipt_path, receipt)

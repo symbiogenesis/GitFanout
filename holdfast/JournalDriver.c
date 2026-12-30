@@ -32,10 +32,23 @@ int main(void)
                 case 6: verdict = InspectHead(a, b, c); break;
                 default: verdict = CanReuse(a, b, c, d, e); break;
             }
+        } else if ((kind == 8 || kind == 9) && (a | b | c | d) <= 1U && e == 0) {
+            unsigned int code = kind == 8 ? PrefixCode(a, b, c, d) : BranchCode(a, b, c, d);
+            if (code > (kind == 8 ? 2U : 4U)) {
+                return 1;
+            }
+            verdict = (int)code;
+        } else if (kind == 10 && (b | c) <= 1U && d == 0 && e == 0) {
+            unsigned int code = RecoveryCode(a, b, c);
+            if (code > 7U) {
+                return 1;
+            }
+            verdict = (int)code;
         } else {
             return 1;
         }
-        if ((kind != 3 && verdict != 0 && verdict != 1) || printf("%d\n", verdict) < 0) {
+        if ((kind < 8 && kind != 3 && verdict != 0 && verdict != 1) ||
+            printf("%d\n", verdict) < 0) {
             return 1;
         }
     }

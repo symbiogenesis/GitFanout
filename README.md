@@ -160,13 +160,22 @@ arguments with `finish`. Coordinate with other integrators before editing
 
 ## HoldFast journal decisions
 
-[Journal.hf](holdfast/Journal.hf) owns the batch and worker retirement
-rules for journal validation, resume and paired edit options. The [generator](scripts/generate_journal.py)
+[Journal.hf](holdfast/Journal.hf) owns the decisions for branch namespace
+collisions, journal validation, resume, paired edit options and retirement
+recovery. The [generator](scripts/generate_journal.py)
 evaluates HoldFast for each decision class and writes
 [the installed data](src/gitfanout/_journal.py). The module contains
 constants only. It ships in the standard Python package and in the same
 verified source cache as the manager. Reading a journal needs no compiler,
 additional process, network request or native extension.
+
+When creating lanes, [worktree planning](src/gitfanout/worktree.py) builds a
+prefix tree of case-folded branch components, including unborn branches.
+The host stores the tree and applies the HoldFast transition at each slash
+boundary and at the final component. A name occupied in full takes priority
+over a prefix conflict, even when existing names collide after case folding.
+Each accepted proposal reserves its name for the rest of the batch. Planning
+visits only the proposed name's components after indexing the existing refs.
 
 The [manager](src/gitfanout/manager.py) validates the schema, parses commit
 IDs and gathers path, branch and ownership facts. It ranks zero, the worker
@@ -183,7 +192,15 @@ Only an interrupted retirement with no explicit edits probes the current
 revision for reuse. Both saved revisions must match it. The manager still
 checks cleanliness before proceeding.
 
-Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/8c51060823a48fb9c9885561b3b360e6e3a0756e)
+During [retirement](src/gitfanout/retire.py), HoldFast selects the branch
+ancestry check and the permitted operations from the receipt phase and
+worker and branch presence. A `removing` receipt can describe either side
+of Git's removal. A `removed` receipt blocks a recreated checkout and a
+`complete` receipt also blocks a recreated branch, even at the original
+commit. The host verifies the live identities, ancestry, locks and paths
+before changing the checkout or branch.
+
+Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/8bd2fbfe51a5d79ca1a89ba8dc6bda1641769245)
 with its Python 3.15.3 environment and checked parser set up. The developer
 commands import code from this checkout. Replace `HOLDFAST` with its path.
 After changing the HoldFast rules, run the generator from GitFanout, review
@@ -224,7 +241,9 @@ python3 -B scripts/check_holdfast.py --holdfast-root HOLDFAST --qualify
 
 This command regenerates the data in memory and rejects any byte difference.
 It compares every installed cell with compiled HoldFast, including resume,
-edit pairing, delegated revision checks and historical phases. It also requires the proof audit and the
+edit pairing, delegated revision checks, historical phases, branch
+namespace transitions, ancestry checks and receipt recovery.
+It also requires the proof audit and the
 [native replay](#run-the-journal-decisions-natively). It prints SHA-256
 digests of the original source, the represented HoldFast source and the
 lowered C. The [decision table](scripts/journal_cases.py) supplies expected
@@ -241,7 +260,9 @@ verdicts independently of both the Python reader and the HoldFast rules.
   Repeat `--journal` to include existing standalone journals.
 - Two temporary variants each drop one revision guard. Each must compile
   and accept a case the original rejects in both the evaluator and the
-  native driver. An oversized argument, changed receipt hashes and
+  native driver. Separate variants must expose a missing descendant
+  check, a changed branch tip and a recreated worktree. An oversized
+  argument, changed receipt hashes and
   shortened, extended or altered replies must all be refused.
 
 Qualification covers these decision classes and controls. It cannot establish
@@ -275,7 +296,7 @@ compiler. The Rocq theorems cover the natural-number predicates only.
 ### Prove the journal decisions
 
 From Linux or WSL, use the trusted checkout's locked Python environment,
-checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/8c51060823a48fb9c9885561b3b360e6e3a0756e/tools/README.md#native-tooling).
+checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/8bd2fbfe51a5d79ca1a89ba8dc6bda1641769245/tools/README.md#native-tooling).
 Run from the GitFanout root with a Linux path for `HOLDFAST`.
 
 ```console
@@ -300,6 +321,11 @@ edit theorems characterize every combination of the supplied flags.
 - Given distinct worker paths and an accurate test for result-key membership,
   acceptance at completion implies that workers and result keys have exactly
   the same members.
+
+The branch proofs characterize the transition over any number of
+ancestor components and specify when Git must check ancestry again.
+The recovery proofs characterize the phases that permit checkout removal
+and branch pruning for every combination of presence flags.
 
 The proofs cover the translated predicates. The Python reader, projection
 of JSON to facts, HoldFast translation and actual filesystem operations
