@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Lower the journal rules to C11 and check native verdicts in a temporary directory."""
 
+import ctypes
 import hashlib
 import re
 import shutil
@@ -9,6 +10,10 @@ import sys
 import tempfile
 from importlib import import_module
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from gitfanout import worktree
 
 SOURCES = Path(__file__).resolve().parents[1] / "holdfast"
 
@@ -161,3 +166,58 @@ def check_installed(root: Path, source: bytes) -> None:
 def verify_output(output: bytes, expected: bytes) -> None:
     if output != expected:
         raise ValueError("native journal decisions differ from the HoldFast evaluator")
+
+
+_BRANCH_ABI = b"""
+#include <limits.h>
+_Static_assert(ULONG_MAX == 18446744073709551615UL, "HoldFast requires LP64");
+typedef unsigned long word;
+word gf_insert(unsigned char *backing, word size, word width, word used, int existing) {
+    if (width > size) return 3;
+    word split = size - width;
+    struct holdfast_span_byte data = {0UL, 0UL, split, 1, 1, 1};
+    struct holdfast_span_byte name = {split, split, width, 1, 1, 0};
+    return Insert(backing, &data, &name, used, existing);
+}
+"""
+
+
+def compile_branches(root: Path) -> worktree.BranchInsert:
+    """Compile once in the trusted Linux HoldFast environment for worktree.configure."""
+    compiler = shutil.which("cc")
+    if sys.platform != "linux" or compiler is None or ctypes.sizeof(ctypes.c_ulong) != 8:
+        raise ValueError("native branch indexing requires LP64 Linux or WSL and cc")
+    tools = root.resolve() / "tools"
+    if not (tools / "toolchain/sync_lowering.py").is_file():
+        raise ValueError("missing trusted HoldFast compiler")
+    sys.path.insert(0, str(tools))
+    try:
+        lowering = import_module("toolchain.sync_lowering")
+        if lowering.__file__ != str(tools / "toolchain/sync_lowering.py"):
+            raise ValueError("a different HoldFast toolchain is loaded")
+        with tempfile.TemporaryDirectory(prefix="gitfanout-refs-") as temp:
+            source = SOURCES / "Branches.hf"
+            emitted = Path(temp) / "branches.c"
+            library = Path(temp) / "branches.so"
+            receipt = lowering.lower_file(root.resolve(), source, output_c=emitted)
+            body = emitted.read_bytes()
+            check_receipt(receipt, source.read_bytes(), body)
+            subprocess.run(  # noqa: S603 - trusted compiler, fixed arguments and local source
+                [compiler, "-std=c11", "-O2", "-shared", "-fPIC", "-x", "c", "-", "-o", library],
+                input=body + _BRANCH_ABI,
+                check=True,
+                timeout=60,
+            )
+            native = ctypes.CDLL(str(library)).gf_insert
+    finally:
+        sys.path.pop(0)
+    native.argtypes = [ctypes.POINTER(ctypes.c_ubyte), *([ctypes.c_ulong] * 3), ctypes.c_int]
+    native.restype = ctypes.c_ulong
+
+    def insert(data: bytearray, width: int, used: int, existing: bool) -> int:
+        if not 0 < width <= len(data) or not 0 <= used <= len(data):
+            raise ValueError("invalid HoldFast branch frame")
+        backing = ctypes.c_ubyte.from_buffer(data)
+        return int(native(ctypes.byref(backing), len(data), width, used, existing))
+
+    return insert

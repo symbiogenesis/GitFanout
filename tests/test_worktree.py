@@ -107,6 +107,22 @@ class WorktreeTests(unittest.TestCase):
         )
         return result.stdout.decode().strip()
 
+    def test_packed_branch_hook_stops_before_creating_a_lane(self) -> None:
+        self.addCleanup(worktree.configure)
+        names: list[tuple[bytes, bool]] = []
+
+        def insert(data: bytearray, width: int, used: int, existing: bool) -> int:
+            self.assertEqual(len(data), used + 11 * width)
+            names.append((bytes(data[-width:]), existing))
+            return used + 10 if existing else 2
+
+        worktree.configure(insert_branch=insert)
+        with self.assertRaisesRegex(worktree.WorktreeError, "branch namespace conflict"):
+            worktree.create(self.root, "one", self.base)
+        self.assertIn((b"main", True), names)
+        self.assertEqual(names[-1], (b"work/one", False))
+        self.assertFalse((self.root / ".worktrees").exists())
+
     def test_create_many_and_discover_from_linked_directory(self) -> None:
         output = io.StringIO()
         with chdir(self.root), redirect_stdout(output):

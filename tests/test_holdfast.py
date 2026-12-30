@@ -172,6 +172,7 @@ class QualificationTests(unittest.TestCase):
             patch.object(replay, "qualify_journals"),
             patch.object(replay, "qualify_changes"),
             patch.object(replay, "qualify_recovery"),
+            patch.object(replay, "qualify_branches"),
             patch.object(replay, "samples", return_value=[]),
             patch.object(native_journal, "check", side_effect=ValueError("bad reply")) as native,
             patch("builtins.print") as log,
@@ -315,6 +316,20 @@ class InstalledJournalTests(unittest.TestCase):
                         replay.ROOT, record, revision, removing=removing, records=[]
                     )
                 self.assertEqual(git.call_count, 1)
+
+    def test_packed_index_rejects_invalid_storage_and_names(self) -> None:
+        for result in (0, 1, 2, 3, 9, 11, 30, True):
+            index = worktree._PackedBranches(Mock(return_value=result))
+            with (
+                self.subTest(result=result),
+                self.assertRaisesRegex(worktree.WorktreeError, "invalid HoldFast"),
+            ):
+                index.insert("A", existing=True)
+        callback = Mock()
+        for name in ("", "a\0b"):
+            with self.assertRaisesRegex(worktree.WorktreeError, "invalid or oversized"):
+                worktree._PackedBranches(callback).insert(name)
+        callback.assert_not_called()
 
     def test_branch_index_matches_the_pairwise_namespace_check(self) -> None:
         # Include existing refs that collide after case folding and a new
