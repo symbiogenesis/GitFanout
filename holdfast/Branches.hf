@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: Apache-2.0
+module Branches;
+
+/// Each ten-byte node holds little-endian links to its first child and
+/// next sibling, the incoming byte and an exact-name bit. The root at
+/// offset zero doubles as a null link. The caller zeroes the root once.
+private usize Link(in Span<byte> data, usize pos)
+    ~> reads(data)
+{
+    var usize value = 0usize;
+    if (data.CanRead && pos <= 4294967295usize && pos + 4usize <= data.Length)
+    {
+        let window = data.Slice(pos, 4usize);
+        foreach (let i in 0usize..4usize)
+        {
+            value = value | usize.From(window[i]).ShiftLeft(i * 8usize);
+        }
+    }
+    return value;
+}
+
+private u8 Low(usize v)
+{
+    match (u8.TryFrom(v & 0xffusize))
+    {
+        Ok(b) => { return b; },
+        Err(_) => { return 0u8; }
+    }
+}
+
+private Unit Put(ref Span<byte> data, usize pos, usize value)
+    ~> writes(data)
+    requires data.CanRead && data.CanWrite
+    requires pos <= 4294967295usize && pos + 4usize <= data.Length
+{
+    var window = data.Slice(pos, 4usize);
+    foreach (let i in 0usize..4usize)
+    {
+        window[i] = Low(value.ShiftRight(i * 8usize));
+    }
+}
+
+/// At most one child per nonzero byte. Stop even on a cyclic sibling list.
+private usize Child(in Span<byte> data, usize parent, u8 label, usize end)
+    ~> reads(data)
+{
+    var usize child = Link(in data, parent);
+    foreach (let i in 0usize..256usize)
+    {
+        if (child == 0usize)
+        {
+            return 0usize;
+        }
+        if (!data.CanRead || child % 10usize != 0usize || child >= end ||
+            child > 4294967295usize || child + 10usize > data.Length)
+        {
+            return 1usize;
+        }
+        let row = data.Slice(child, 10usize);
+        if (row[8usize] == label)
+        {
+            return child;
+        }
+        child = Link(in data, child + 4usize);
+    }
+    return 1usize;
+}
+
+private bool Occupied(in Span<byte> data, usize pos)
+    ~> reads(data)
+{
+    if (data.CanRead && pos <= 4294967295usize && pos + 10usize <= data.Length)
+    {
+        let row = data.Slice(pos, 10usize);
+        return row[9usize] != 0u8;
+    }
+    return false;
+}
+
+/// Validate proposed names before linking any nodes. Existing refs can
+/// conflict after case folding. Continue past an occupied ancestor so
+/// that a later exact match takes priority.
+private usize Conflict(in Span<byte> data, in Span<byte> name, usize end)
+    ~> reads(data, name)
+{
+    var usize node = 0usize;
+    var bool blocked = false;
+    foreach (let i in 0usize..name.Length)
+    {
+        if (name.CanRead && i < name.Length)
+        {
+            let label = name[i];
+            blocked = blocked || (label == 47u8 && Occupied(in data, node));
+            node = Child(in data, node, label, end);
+            if (node == 0usize)
+            {
+                return if (blocked) 2usize else 0usize;
+            }
+            if (node == 1usize)
+            {
+                return 3usize;
+            }
+        }
+        else
+        {
+            return 3usize;
+        }
+    }
+    if (Occupied(in data, node))
+    {
+        return 1usize;
+    }
+    let slash = Child(in data, node, 47u8, end);
+    if (slash == 1usize)
+    {
+        return 3usize;
+    }
+    return if (blocked || slash != 0usize) 2usize else 0usize;
+}
+
+private Unit Fresh(ref Span<byte> data, usize pos, usize sibling, u8 label)
+    ~> writes(data)
+    requires data.CanRead && data.CanWrite
+    requires pos <= 4294967295usize && pos + 10usize <= data.Length
+{
+    var row = data.Slice(pos, 10usize);
+    foreach (let i in 0usize..4usize)
+    {
+        row[i] = 0u8;
+        row[i + 4usize] = Low(sibling.ShiftRight(i * 8usize));
+    }
+    row[8usize] = label;
+    row[9usize] = 0u8;
+    return ();
+}
+
+private Unit Mark(ref Span<byte> data, usize pos)
+    ~> writes(data)
+    requires data.CanRead && data.CanWrite
+    requires pos <= 4294967295usize && pos + 10usize <= data.Length
+{
+    var row = data.Slice(pos, 10usize);
+    row[9usize] = 1u8;
+    return ();
+}
+
+private usize Add(ref Span<byte> data, in Span<byte> name, usize used)
+    ~> writes(data), reads(name)
+{
+    var usize node = 0usize;
+    var usize end = used;
+    foreach (let i in 0usize..name.Length)
+    {
+        if (name.CanRead && i < name.Length && data.CanRead && data.CanWrite &&
+            node <= 4294967295usize && node + 4usize <= data.Length)
+        {
+            let label = name[i];
+            let child = Child(in data, node, label, end);
+            if (child == 1usize || label == 0u8)
+            {
+                return 3usize;
+            }
+            if (child == 0usize)
+            {
+                let sibling = Link(in data, node);
+                if (end <= 4294967295usize && end + 10usize <= data.Length)
+                {
+                    Fresh(ref data, end, sibling, label);
+                    Put(ref data, node, end);
+                    node = end;
+                    end = end.SaturatingAdd(10usize);
+                }
+                else
+                {
+                    return 3usize;
+                }
+            }
+            else
+            {
+                node = child;
+            }
+            if (i.SaturatingAdd(1usize) == name.Length)
+            {
+                if (data.CanRead && data.CanWrite && node <= 4294967295usize &&
+                    node + 10usize <= data.Length)
+                {
+                    Mark(ref data, node);
+                }
+                else
+                {
+                    return 3usize;
+                }
+            }
+        }
+        else
+        {
+            return 3usize;
+        }
+    }
+    return end;
+}
+
+/// Return the new used byte count or 1 for an exact collision, 2 for
+/// namespace conflict, 3 for invalid storage. Reserve enough space for
+/// a completely new path before entering the mutation loop.
+public usize Insert(ref Span<byte> data, in Span<byte> name, usize used, bool existing)
+    ~> writes(data), reads(name)
+{
+    if (!data.CanRead || !data.CanWrite || !name.CanRead || name.Length == 0usize ||
+        data.Length > 4294967295usize || used < 10usize || used % 10usize != 0usize ||
+        used.SaturatingAdd(name.Length.SaturatingMul(10usize)) > data.Length)
+    {
+        return 3usize;
+    }
+    if (!existing)
+    {
+        let status = Conflict(in data, in name, used);
+        if (status != 0usize)
+        {
+            return status;
+        }
+    }
+    return Add(ref data, in name, used);
+}

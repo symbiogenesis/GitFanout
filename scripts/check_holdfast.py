@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -291,6 +292,120 @@ def qualify_recovery(root: Path, source: bytes) -> None:
     print("Detected namespace, branch identity and removal policy changes in native execution.")
 
 
+def audit_branches(root: Path) -> None:
+    """Check the translated insertion routine and the five span restoration obligations."""
+    lowering = import_module("toolchain.sync_lowering")
+    ledger = import_module("toolchain.solver_ledger")
+    rocq = import_module("toolchain.rocq_cache")
+    source = (ROOT / "holdfast/Branches.hf").read_bytes()
+    parser = lowering.holdfast_parser
+    with parser.cached_build(root) as compiled:
+        parsed = parser.parse_source(compiled, source, surface=True)
+    gallina = lowering.holdfast_elaborate.elaborate(source, parsed).gallina
+    ledger.check_kernel_profile(gallina)
+    if ledger.ledger(gallina):
+        raise ValueError("unexpected solver assumptions in the branch index")
+    names = re.findall(r"^Definition (holdfast_d[0-9]+_Insert) :", gallina, re.MULTILINE)
+    if len(names) != 1:
+        raise ValueError("expected one translated branch insertion function")
+    entry = f"HoldFast_Branches.{names[0]}"
+    properties = ("Base", "Length", "Tag", "PermRead", "PermWrite")
+    axioms, _, _ = rocq.verify_gallina_units(
+        [("BranchSource.v", gallina.encode())],
+        audit_imports=("BranchSource",),
+        theorem_refs=[entry, *(f"{entry}_restores_0_{field}" for field in properties)],
+        module_name="HoldFast_Branches",
+        prefix="gitfanout-branches-",
+        use_cache=False,
+    )
+    if axioms:
+        raise ValueError(f"unexpected branch assumptions: {axioms}")
+    print(f"Rocq checked insertion and span restoration for {hashlib.sha256(source).hexdigest()}.")
+
+
+def qualify_branches(root: Path) -> None:
+    """Compare evolving branch sets, including failed proposals, with a pairwise oracle."""
+    audit_branches(root)
+    insert = native_journal.compile_branches(root)
+    pool = ("Work", "work/a", "WORK/A/b", "work/ab", "Straße/tip", "main", "x/\udcff")
+    names = (
+        *pool,
+        "work/a/B",
+        "work/A/neighbor",
+        "work/abc",
+        "WORK/ab/child",
+        "STRASSE",
+        "STRASSE/tip",
+        "Straße/TIP/child",
+        "Straße/other",
+        "MAIN",
+        "new/deep/ref",
+        "NEW",
+        "new/DEEP/REF",
+        "New/Deep/neighbor",
+        "x",
+        "x/\udcff/tip",
+        "x/ÿ",
+        "x/\udcfe",
+    )
+    count = 0
+    for mask in range(1 << len(pool)):
+        packed = worktree._PackedBranches(insert)
+        portable = worktree._BranchIndex()
+        occupied: set[str] = set()
+        for bit, name in enumerate(pool):
+            if mask & (1 << bit):
+                occupied.add(name.casefold())
+                packed.insert(name, existing=True)
+                portable.insert(name, existing=True)
+        for name in names:
+            key = name.casefold()
+            expected = ""
+            if key in occupied:
+                expected = "branch already exists"
+            elif any(key.startswith(x + "/") or x.startswith(key + "/") for x in occupied):
+                expected = "branch namespace conflict"
+            else:
+                occupied.add(key)
+            before = packed._data[: packed._used]
+            for index in (portable, packed):
+                try:
+                    index.insert(name)
+                except worktree.WorktreeError as exc:
+                    if not expected or not str(exc).startswith(expected):
+                        raise
+                else:
+                    if expected:
+                        raise ValueError(f"expected {expected} for {name!r}")
+            if expected and before != packed._data[: packed._used]:
+                raise ValueError("declined proposal changed the branch index")
+            count += 1
+
+    # Every nonzero byte can be a sibling. Walk the entire chain in reverse order.
+    frame = bytearray(2570)
+    used = 10
+    for label in range(1, 256):
+        frame[-1] = label
+        if insert(frame, 1, used, True) != used + 10:
+            raise ValueError("failed to allocate a sibling")
+        used += 10
+    frame.resize(used + 11)
+    for label in range(1, 256):
+        frame[-1] = label
+        if insert(frame, 1, used, False) != 1:
+            raise ValueError("missed occupied sibling")
+    # Invalid storage offsets, short output and a cyclic sibling link must all fail closed.
+    for size, offset in ((19, 10), (20, 0), (30, 11)):
+        if insert(bytearray(size) + b"x", 1, offset, False) != 3:
+            raise ValueError("accepted invalid branch storage")
+    cycle = bytearray(30)
+    cycle[0] = cycle[14] = 10
+    cycle[18] = ord("a")
+    if insert(cycle + b"b", 1, 20, False) != 3:
+        raise ValueError("accepted cyclic sibling chain")
+    print(f"Native branch trie matched {count} proposals and all 255 siblings.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
@@ -329,6 +444,7 @@ def main() -> int:
             qualify_journals(evaluate)
             qualify_changes(root, source, evaluate)
             qualify_recovery(root, source)
+            qualify_branches(root)
         results = [compare(case, SAMPLE, evaluate) for case in samples()]
         print(f"HoldFast and GitFanout agree on {len(results)} journals ({sum(results)} accepted).")
         rejected = False

@@ -171,11 +171,34 @@ additional process, network request or native extension.
 
 When creating lanes, [worktree planning](src/gitfanout/worktree.py) builds a
 prefix tree of case-folded branch components, including unborn branches.
-The host stores the tree and applies the HoldFast transition at each slash
+The portable host stores the tree and applies the HoldFast transition at each slash
 boundary and at the final component. A name occupied in full takes priority
 over a prefix conflict, even when existing names collide after case folding.
 Each accepted proposal reserves its name for the rest of the batch. Planning
 visits only the proposed name's components after indexing the existing refs.
+
+On LP64 Linux or WSL a project can instead run [the complete byte trie](holdfast/Branches.hf)
+in HoldFast. From the GitFanout source checkout, with `src` on `PYTHONPATH` and
+the trusted HoldFast environment described below, configure the worktree
+adapter once before creating any lanes.
+
+```python
+from pathlib import Path
+from gitfanout import worktree
+from scripts.native_journal import compile_branches
+
+worktree.configure(insert_branch=compile_branches(Path("HOLDFAST")))
+```
+
+The adapter verifies the lowering receipt and compiles in a temporary
+directory. Each plan gets a separate byte array. Python folds names and
+encodes them as UTF-8 with surrogate preservation. HoldFast traverses,
+checks and inserts names, including existing refs that collide after
+folding. A rejected proposal leaves the live tree unchanged. Each distinct
+byte prefix costs ten bytes. Four-byte links limit storage to 4 GiB minus
+one byte, including headroom for the entire next name. Invalid storage
+aborts planning before checkout creation. Keep the portable default on
+other platforms and in source caches without the compiler.
 
 The [manager](src/gitfanout/manager.py) validates the schema, parses commit
 IDs and gathers path, branch and ownership facts. It ranks zero, the worker
@@ -326,6 +349,13 @@ The branch proofs characterize the transition over any number of
 ancestor components and specify when Git must check ancestry again.
 The recovery proofs characterize the phases that permit checkout removal
 and branch pruning for every combination of presence flags.
+
+Qualification separately compares the native byte trie and the portable
+index to a pairwise scan, checks that failed insertions preserve prior
+reservations and exercises all nonzero sibling labels, short frames and
+a cyclic sibling list. Rocq also checks the translated insertion routine
+and its five span restoration obligations. Correctness of branch matching
+and allocation relies on the differential tests.
 
 The proofs cover the translated predicates. The Python reader, projection
 of JSON to facts, HoldFast translation and actual filesystem operations

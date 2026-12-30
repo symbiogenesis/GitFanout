@@ -138,12 +138,16 @@ def _executable(name: str = "git") -> str:
     return git
 
 
+type BranchInsert = Callable[[bytearray, int, int, bool], int]
+
+
 @dataclass(slots=True)
 class _Hooks:
     discover: Callable[[], Path] = _discover
     lane_fields: Callable[[Path], tuple[str | None, str | None]] = _default_lane
     git_env: Callable[[Path], Mapping[str, str]] = _git_overlay
     git_executable: Callable[[], str] = _executable
+    insert_branch: BranchInsert | None = None
 
 
 _hooks = _Hooks()
@@ -155,12 +159,14 @@ def configure(
     lane_fields: Callable[[Path], tuple[str | None, str | None]] = _default_lane,
     git_env: Callable[[Path], Mapping[str, str]] = _git_overlay,
     git_executable: Callable[[], str] = _executable,
+    insert_branch: BranchInsert | None = None,
 ) -> None:
     """Install a project's process-wide callbacks at startup. No arguments restores defaults."""
     _hooks.discover = find_root
     _hooks.lane_fields = lane_fields
     _hooks.git_env = git_env
     _hooks.git_executable = git_executable
+    _hooks.insert_branch = insert_branch
 
 
 def find_root() -> Path:
@@ -550,6 +556,33 @@ class _BranchIndex:
         node.occupied = True
 
 
+class _PackedBranches:
+    """Provide the storage and Unicode folding for the HoldFast byte trie."""
+
+    def __init__(self, insert: BranchInsert) -> None:
+        self._insert = insert
+        self._data = bytearray(10)
+        self._used = 10
+
+    def insert(self, name: str, *, existing: bool = False) -> None:
+        key = name.casefold().encode("utf-8", errors="surrogatepass")
+        needed = self._used + 10 * len(key)
+        if not key or b"\0" in key or needed > 0xFFFF_FFFF:
+            raise WorktreeError("invalid or oversized HoldFast branch index input")
+        self._data.resize(needed)
+        self._data.extend(key)
+        result = self._insert(self._data, len(key), self._used, existing)
+        if type(result) is int:
+            if not existing and result == 1:
+                raise WorktreeError(f"branch already exists; choose a fresh branch: {name}")
+            if not existing and result == 2:
+                raise WorktreeError(f"branch namespace conflict; choose a fresh branch: {name}")
+            if self._used <= result <= needed and result % 10 == 0:
+                self._used = result
+                return
+        raise WorktreeError("invalid HoldFast branch index result")
+
+
 def _plan_lanes(
     root: Path,
     specs: Sequence[tuple[str, str | None]],
@@ -582,7 +615,8 @@ def _plan_lanes(
     prepared: list[tuple[Path, str]] = []
     # Check the whole local branch namespace before allocating the first lane.
     # A prefix collision can make an otherwise fresh branch impossible to create.
-    branches = _BranchIndex()
+    insert_branch = _hooks.insert_branch
+    branches = _BranchIndex() if insert_branch is None else _PackedBranches(insert_branch)
     registered_paths = {Path(record.path) for record in records}
     refs = _git(owner, "refs", "list", "--format=%(refname:lstrip=2)", "refs/heads/")
     for ref in os.fsdecode(refs).split("\n"):
