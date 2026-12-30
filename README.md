@@ -158,6 +158,34 @@ follow [batch recovery](#recovering-a-batch) and repeat the exact `--check`
 arguments with `finish`. Coordinate with other integrators before editing
 `main` or resuming a batch. Leave their worktrees and branches in place.
 
+## Compare retirement decisions with HoldFast
+
+The development [HoldFast module](holdfast/Journal.hf) decides whether a
+standalone journal's phase, validated revision, retirement coverage and
+worker results agree. The [comparison](scripts/check_holdfast.py) runs
+these decisions against the same in-memory journals as the Python reader.
+It covers interrupted and complete batches, including host-managed workers,
+unknown results and mismatched revisions. Python still reads JSON, checks
+the surrounding schema and turns paths, branches and commit IDs into facts.
+
+Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/fd5e1735f4cf0bdedf55702de460873c8f197775)
+with its Python 3.15.3 environment and checked parser set up. The comparison
+imports code from the supplied checkout. From this repository, replace
+`HOLDFAST` with that checkout's path. The optional second example also reads
+a local journal in its original location. Use the same OS that wrote it so
+the recorded paths have their original meaning.
+
+```console
+python -B scripts/check_holdfast.py --holdfast-root HOLDFAST
+python -B scripts/check_holdfast.py --holdfast-root HOLDFAST --journal out/fanout/change-42/state.json
+```
+
+Exit 0 means agreement and acceptance of any supplied journal. Exit 1 means
+both readers rejected the supplied journal. Exit 2 signals a disagreement
+or an input or tool error. This bounded comparison never executes journal
+commands or changes worktrees. It supplies no proof of filesystem safety.
+The installed CLI and bootstrap keep using Python alone for these decisions.
+
 ## Project integrations
 
 Subclass [Manager](src/gitfanout/manager.py) to supply project-specific options,
