@@ -8,7 +8,7 @@ import os
 import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from itertools import batched
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Final, Literal, TypedDict, TypeGuard
@@ -16,6 +16,7 @@ lazy import json
 lazy import shutil
 lazy import subprocess
 
+lazy from . import _journal
 lazy from .bootstrap import require_git
 
 DIRECTORY: Final = ".worktrees"
@@ -516,6 +517,39 @@ def _require_unused(target: Path) -> None:
     raise WorktreeError(f"worktree path already exists, including an empty directory: {target}")
 
 
+@dataclass(slots=True)
+class _BranchIndex:
+    """Index folded Git ref components without rescanning every ref for each lane."""
+
+    occupied: bool = False
+    children: dict[str, _BranchIndex] = field(default_factory=dict)
+
+    def insert(self, name: str, *, existing: bool = False) -> None:
+        # Existing refs can already collide under case folding. Keep them all
+        # so a later exact match takes precedence over either prefix conflict.
+        node = self
+        blocked = False
+        parts = name.casefold().split("/")
+        for index, part in enumerate(parts, 1):
+            child = node.children.get(part)
+            if child is None:
+                if blocked:
+                    break
+                child = node.children[part] = _BranchIndex()
+            node = child
+            if existing:
+                continue
+            code = _journal.PREFIX[
+                8 * blocked + 4 * node.occupied + 2 * bool(node.children) + (index == len(parts))
+            ]
+            if code == "1":
+                raise WorktreeError(f"branch already exists; choose a fresh branch: {name}")
+            blocked = code != "0"
+        if blocked:
+            raise WorktreeError(f"branch namespace conflict; choose a fresh branch: {name}")
+        node.occupied = True
+
+
 def _plan_lanes(
     root: Path,
     specs: Sequence[tuple[str, str | None]],
@@ -548,30 +582,26 @@ def _plan_lanes(
     prepared: list[tuple[Path, str]] = []
     # Check the whole local branch namespace before allocating the first lane.
     # A prefix collision can make an otherwise fresh branch impossible to create.
-    branches = {
-        ref.casefold()
-        for ref in os.fsdecode(
-            _git(owner, "refs", "list", "--format=%(refname:lstrip=2)", "refs/heads/")
-        ).split("\n")
-        if ref
-    }
+    branches = _BranchIndex()
+    registered_paths = {Path(record.path) for record in records}
+    refs = _git(owner, "refs", "list", "--format=%(refname:lstrip=2)", "refs/heads/")
+    for ref in os.fsdecode(refs).split("\n"):
+        if ref:
+            branches.insert(ref, existing=True)
     # An unborn branch occupies a worktree's HEAD before its first ref exists.
-    branches.update(record.branch.casefold() for record in records if record.branch is not None)
+    for record in records:
+        if record.branch is not None:
+            branches.insert(record.branch, existing=True)
     for lane, branch in specs:
         target = worktrees / lane
         _require_unused(target)
-        if any(Path(record.path) == target for record in records):
+        if target in registered_paths:
             raise WorktreeError(f"worktree path is already registered: {target}")
         name = branch if branch is not None else f"work/{lane}"
         # The fixed prefix and portable lane alphabet already form a valid Git ref.
         if branch is not None:
             _branch(owner, name)
-        key = name.casefold()
-        if key in branches:
-            raise WorktreeError(f"branch already exists; choose a fresh branch: {name}")
-        if any(key.startswith(f"{other}/") or other.startswith(f"{key}/") for other in branches):
-            raise WorktreeError(f"branch namespace conflict; choose a fresh branch: {name}")
-        branches.add(key)
+        branches.insert(name)
         prepared.append((target, name))
     _isolated([target for target, _ in prepared], records)
     return owner, _commit(root, base), prepared

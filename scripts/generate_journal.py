@@ -18,14 +18,20 @@ PHASES = {
     "complete": "Complete",
 }
 DISPOSITIONS = {"retired": "Retired", "retained-host-managed": "Retained"}
+RECEIPTS = {
+    "prepared": "Prepared",
+    "removing": "Removing",
+    "removed": "Removed",
+    "complete": "Finished",
+}
 
 
 def table(source: bytes) -> bytes:
     pure = import_module("toolchain")
 
-    def code(expression: str) -> str:
+    def code(expression: str, maximum: int = 4) -> str:
         value = pure.evaluate(source, expression, "Nat").value
-        if type(value) is not int or value not in range(5):
+        if type(value) is not int or value not in range(maximum + 1):
             raise ValueError(f"invalid journal diagnostic for {expression}")
         return str(value)
 
@@ -77,6 +83,19 @@ def table(source: bytes) -> bytes:
             decision(f"{function}({', '.join(inputs)})") for inputs in product(flags, repeat=arity)
         )
         lines.append(f'{name} = "{row}"')
+    for name, function, limit in (("PREFIX", "PrefixCode", 2), ("BRANCH", "BranchCode", 4)):
+        row = "".join(
+            code(f"{function}({', '.join(inputs)})", limit) for inputs in product(flags, repeat=4)
+        )
+        lines.append(f'{name} = "{row}"')
+    lines.extend(["# Column order is checkout presence, branch presence.", "RECOVERY = {"])
+    for name, phase in RECEIPTS.items():
+        row = "".join(
+            code(f"RecoveryCode({phase}, {present}, {branch})", 6)
+            for present, branch in product(flags, repeat=2)
+        )
+        lines.append(f'    "{name}": "{row}",')
+    lines.append("}")
     return "\n".join([*lines, ""]).encode("ascii")
 
 

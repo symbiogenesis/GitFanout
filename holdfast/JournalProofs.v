@@ -104,4 +104,67 @@ Proof.
   rewrite !andb_true_iff, inspect_spec. tauto.
 Qed.
 
+Theorem prefix_spec : forall blocked occupied below last,
+  f_PrefixCode blocked occupied below last =
+    if andb occupied last then 1
+    else if orb blocked (orb occupied (andb last below)) then 2 else 0.
+Proof. destruct blocked, occupied, below, last; reflexivity. Qed.
+
+(* Fold the transition over a path of arbitrary depth. Ancestors each
+   have a following component. The final node can have descendants too. *)
+Fixpoint scan (ancestors : list bool) (blocked occupied below : bool) : nat :=
+  match ancestors with
+  | nil => f_PrefixCode blocked occupied below true
+  | cons here rest =>
+      scan rest (f_PrefixCode blocked here true false =? 2) occupied below
+  end.
+
+Theorem prefix_scan : forall ancestors blocked occupied below,
+  scan ancestors blocked occupied below =
+    if occupied then 1
+    else if orb blocked (orb (existsb (fun b => b) ancestors) below) then 2 else 0.
+Proof.
+  induction ancestors as [|a rest IH]; intros blocked occupied below.
+  - destruct blocked, occupied, below; reflexivity.
+  - cbn [scan existsb]. rewrite IH.
+    destruct blocked, a, occupied, below; reflexivity.
+Qed.
+
+Theorem branch_spec : forall removing found same current,
+  f_BranchCode removing found same current =
+    if found then
+      if same then (if orb removing current then 1 else 2) else 4
+    else if removing then 3 else 0.
+Proof. destruct removing, found, same, current; reflexivity. Qed.
+
+Theorem recovery_spec : forall phase present branch,
+  f_RecoveryCode phase present branch =
+    match phase with
+    | 1 => if present then (if branch then 3 else 2) else 4
+    | 2 => if present then (if branch then 3 else 2) else (if branch then 1 else 0)
+    | 3 => if present then 5 else (if branch then 1 else 0)
+    | 4 => if present then 5 else (if branch then 6 else 0)
+    | _ => 7
+    end.
+Proof.
+  intros [|[|[|[|[|n]]]]] present branch; destruct present, branch; reflexivity.
+Qed.
+
+Theorem remove_permission : forall phase present branch,
+  let code := f_RecoveryCode phase present branch in
+  code = 2 \/ code = 3 <-> present = true /\ 1 <= phase <= 2.
+Proof.
+  intros phase present branch. rewrite recovery_spec.
+  destruct phase as [|[|[|[|[|n]]]]]; destruct present, branch; cbn; intuition (try discriminate; lia).
+Qed.
+
+Theorem prune_permission : forall phase present branch,
+  let code := f_RecoveryCode phase present branch in
+  code = 1 \/ code = 3 <-> branch = true /\
+    ((present = true /\ 1 <= phase <= 2) \/ (present = false /\ 2 <= phase <= 3)).
+Proof.
+  intros phase present branch. rewrite recovery_spec.
+  destruct phase as [|[|[|[|[|n]]]]]; destruct present, branch; cbn; intuition (try discriminate; lia).
+Qed.
+
 End JournalProof.

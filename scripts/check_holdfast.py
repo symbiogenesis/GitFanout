@@ -38,6 +38,12 @@ THEOREMS = (
     "edit_spec",
     "inspect_spec",
     "reuse_spec",
+    "prefix_spec",
+    "prefix_scan",
+    "branch_spec",
+    "recovery_spec",
+    "remove_permission",
+    "prune_permission",
 )
 
 
@@ -252,6 +258,39 @@ def qualify_changes(root: Path, source: bytes, evaluate: Callable[[Decision], ob
     print("Detected both missing revision guards after native compilation. Overflow refused.")
 
 
+def qualify_recovery(root: Path, source: bytes) -> None:
+    """Require policy changes to affect the same decisions in pure and represented code."""
+    pure = import_module("toolchain")
+    controls = (
+        (b" || (last && below)", b"", "PrefixCode(false, false, true, true)", b"8 0 0 1 1 0", 2, 0),
+        (
+            b"if (!sameTip)",
+            b"if (!sameTip && removing)",
+            "BranchCode(false, true, false, false)",
+            b"9 0 1 0 0 0",
+            4,
+            2,
+        ),
+        (
+            b"phase >= Removed",
+            b"phase > Removed",
+            "RecoveryCode(3, true, true)",
+            b"10 3 1 1 0 0",
+            5,
+            3,
+        ),
+    )
+    for guard, replacement, call, row, original, modified in controls:
+        if source.count(guard) != 1 or pure.evaluate(source, call, "Nat").value != original:
+            raise ValueError(f"invalid control for {call}")
+        changed = source.replace(guard, replacement)
+        if pure.evaluate(changed, call, "Nat").value != modified:
+            raise ValueError(f"evaluator missed the changed policy for {call}")
+        output = native_journal.lower_and_run(root, changed, row + b"\n")
+        native_journal.verify_output(output, f"{modified}\n".encode("ascii"))
+    print("Detected namespace, branch identity and removal policy changes in native execution.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
@@ -289,6 +328,7 @@ def main() -> int:
             journal_cases.check_matrix(evaluate, native)
             qualify_journals(evaluate)
             qualify_changes(root, source, evaluate)
+            qualify_recovery(root, source)
         results = [compare(case, SAMPLE, evaluate) for case in samples()]
         print(f"HoldFast and GitFanout agree on {len(results)} journals ({sum(results)} accepted).")
         rejected = False

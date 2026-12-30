@@ -75,3 +75,74 @@ public bool InspectHead(bool retiring, bool paths, bool message)
 
 public bool CanReuse(bool retiring, bool paths, bool message, bool sameRevision, bool atHead)
     => InspectHead(retiring, paths, message) && sameRevision && atHead;
+
+// At each slash boundary remember an occupied ancestor. At the last
+// component an exact collision takes priority, even after case folding.
+public Nat PrefixCode(bool blocked, bool occupied, bool below, bool last)
+{
+    if (last && occupied) { return 1; }
+    else
+    {
+        if (blocked || occupied || (last && below)) { return 2; }
+        else { return 0; }
+    }
+}
+
+// A still-present worker has already established ancestry for its own tip.
+// After removal an unchanged branch needs a separate check unless at revision.
+public Nat BranchCode(bool removing, bool found, bool sameTip, bool atRevision)
+{
+    if (!found)
+    {
+        if (removing) { return 3; }
+        else { return 0; }
+    }
+    else
+    {
+        if (!sameTip) { return 4; }
+        else
+        {
+            if (!removing && !atRevision) { return 2; }
+            else { return 1; }
+        }
+    }
+}
+
+public const Nat Prepared = 1;
+public const Nat Removing = 2;
+public const Nat Removed = 3;
+public const Nat Finished = 4;
+
+// The removing receipt is durable before Git removes the checkout.
+// On retry it can describe either side of that operation.
+// 0 finish only, 1 prune, 2 archive and remove, 3 remove then prune.
+// 4 missing receipt, 5 recreated worker, 6 recreated branch, 7 invalid phase.
+public Nat RecoveryCode(Nat phase, bool present, bool branch)
+{
+    if (phase < Prepared || phase > Finished) { return 7; }
+    else
+    {
+        if (present)
+        {
+            if (phase >= Removed) { return 5; }
+            else
+            {
+                if (branch) { return 3; }
+                else { return 2; }
+            }
+        }
+        else
+        {
+            if (phase == Prepared) { return 4; }
+            else
+            {
+                if (branch)
+                {
+                    if (phase == Finished) { return 6; }
+                    else { return 1; }
+                }
+                else { return 0; }
+            }
+        }
+    }
+}

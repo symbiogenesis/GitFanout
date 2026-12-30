@@ -4,10 +4,11 @@
 import hashlib
 import tempfile
 import unittest
+from itertools import product
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from gitfanout import _journal, manager
+from gitfanout import _journal, manager, retire, worktree
 from gitfanout.atomic import write_json
 from scripts import check_holdfast as replay
 from scripts import journal_cases, native_journal
@@ -170,6 +171,7 @@ class QualificationTests(unittest.TestCase):
             patch.object(journal_cases, "check_matrix"),
             patch.object(replay, "qualify_journals"),
             patch.object(replay, "qualify_changes"),
+            patch.object(replay, "qualify_recovery"),
             patch.object(replay, "samples", return_value=[]),
             patch.object(native_journal, "check", side_effect=ValueError("bad reply")) as native,
             patch("builtins.print") as log,
@@ -261,3 +263,100 @@ class InstalledJournalTests(unittest.TestCase):
         for paths, message in (([], "summary"), (["source"], None), (["source"], " \t")):
             with self.assertRaisesRegex(manager.FanoutError, "supplied together"):
                 manager._check_edits(paths, message)
+
+    def test_recovery_permits_only_remaining_receipted_operations(self) -> None:
+        phases = ("prepared", "removing", "removed", "complete")
+        self.assertEqual(tuple(_journal.RECOVERY), phases)
+        for phase, present, branch in product(phases, (False, True), (False, True)):
+            with self.subTest(phase=phase, present=present, branch=branch):
+                if not present and phase == "prepared":
+                    error = "no durable removal receipt"
+                elif present and phase in {"removed", "complete"}:
+                    error = "removed worktree has been recreated"
+                elif branch and phase == "complete":
+                    error = "retired worker branch has been recreated"
+                else:
+                    self.assertEqual(retire._recovery(phase, present, branch), (present, branch))
+                    continue
+                with self.assertRaisesRegex(retire.RetirementError, error):
+                    retire._recovery(phase, present, branch)
+        for malformed in ("legacy", 0, {}, None):
+            with self.assertRaisesRegex(retire.RetirementError, "invalid retirement receipt phase"):
+                retire._recovery(malformed, True, True)
+
+    def test_branch_disposition_and_ancestry_probe(self) -> None:
+        record = retire.LaneRecord("path", "a" * 40, "ref", True, "lane", "root", "repo", "admin")
+        for removing, current, revision in product(
+            (False, True), ("", record.head, "b" * 40), (record.head, "b" * 40, "c" * 40)
+        ):
+            with (
+                self.subTest(removing=removing, current=current, revision=revision),
+                patch.object(retire, "_git", return_value=current.encode()) as git,
+            ):
+                if not current and removing:
+                    error = "disappeared before removal"
+                elif current and current != record.head:
+                    error = "changed after handoff"
+                else:
+                    actual = retire._branch_safe(
+                        replay.ROOT, record, revision, removing=removing, records=[]
+                    )
+                    self.assertEqual(actual, bool(current))
+                    if current and not removing and current != revision:
+                        self.assertEqual(git.call_count, 2)
+                        git.assert_called_with(
+                            replay.ROOT, "merge-base", "--is-ancestor", current, revision
+                        )
+                    else:
+                        self.assertEqual(git.call_count, 1)
+                    continue
+                with self.assertRaisesRegex(retire.RetirementError, error):
+                    retire._branch_safe(
+                        replay.ROOT, record, revision, removing=removing, records=[]
+                    )
+                self.assertEqual(git.call_count, 1)
+
+    def test_branch_index_matches_the_pairwise_namespace_check(self) -> None:
+        # Include existing refs that collide after case folding and a new
+        # branch which must reserve its own prefix for subsequent proposals.
+        pool = ("work", "WORK/A", "work/a/b", "work/ab", "Straße/tip", "main")
+        proposals = (
+            "WORK",
+            "work/a",
+            "work/A/B",
+            "work/a/next",
+            "work/ab/c",
+            "work/aa",
+            "strasse",
+            "STRASSE/TIP",
+            "Straße/tip/more",
+            "Straße/other",
+            "MAIN",
+            "new/deep/path",
+            "new",
+            "new/DEEP/PATH",
+            "New/Deep/neighbor",
+        )
+        for mask in range(1 << len(pool)):
+            index = worktree._BranchIndex()
+            branches = set()
+            for bit, name in enumerate(pool):
+                if mask & (1 << bit):
+                    branches.add(name.casefold())
+                    index.insert(name, existing=True)
+            for name in proposals:
+                key = name.casefold()
+                with self.subTest(mask=mask, name=name):
+                    if key in branches:
+                        error = "branch already exists"
+                    elif any(
+                        key.startswith(f"{other}/") or other.startswith(f"{key}/")
+                        for other in branches
+                    ):
+                        error = "branch namespace conflict"
+                    else:
+                        branches.add(key)
+                        index.insert(name)
+                        continue
+                    with self.assertRaisesRegex(worktree.WorktreeError, error):
+                        index.insert(name)
