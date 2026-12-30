@@ -27,3 +27,51 @@ public bool AcceptResult(bool batchOwned, Nat disposition, bool samePath, bool s
     let kept = !batchOwned && disposition == Retained;
     return samePath && sameBranch && (removed || kept);
 }
+
+// A registered historical phase may have no retirement results.
+public const Nat Legacy = 6;
+
+public Nat CanonicalPhase(Nat phase)
+{
+    if (phase == Legacy) { return Initialized; }
+    else { return phase; }
+}
+
+// Project managers supply their own validated-revision contracts.
+public Nat BatchCode(Nat phase, bool delegated, bool agreed,
+                     Nat workers, Nat results, Nat known)
+{
+    let current = CanonicalPhase(phase);
+    let valid = delegated || agreed;
+    let closing = current == Retiring || current == Complete;
+    if (AcceptBatch(current, valid, workers, results, known))
+    {
+        return 0;
+    }
+    else
+    {
+        if (closing && !valid) { return 1; }
+        else
+        {
+            if (!closing && results != 0) { return 2; }
+            else
+            {
+                if (results != known || results > workers) { return 3; }
+                else { return 4; }
+            }
+        }
+    }
+}
+
+// The caller must supply the original command before continuing a mutable batch.
+public bool CanResume(bool completed, bool sameCommand) => completed || sameCommand;
+
+public bool CanEdit(bool paths, bool message, bool nonblank)
+    => paths == message && (!message || nonblank);
+
+// Keep the Git HEAD probe off the normal path. The host still checks cleanliness.
+public bool InspectHead(bool retiring, bool paths, bool message)
+    => retiring && !paths && !message;
+
+public bool CanReuse(bool retiring, bool paths, bool message, bool sameRevision, bool atHead)
+    => InspectHead(retiring, paths, message) && sameRevision && atHead;

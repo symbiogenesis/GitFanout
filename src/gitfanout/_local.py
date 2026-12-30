@@ -5,8 +5,8 @@ import subprocess
 from pathlib import Path
 from typing import override
 
-from . import worktree
-from .manager import Batch, BatchArgs, Manager
+from . import _journal, worktree
+from .manager import Batch, BatchArgs, Manager, _decision
 
 
 class LocalBatch(Batch):
@@ -40,7 +40,9 @@ class Local(Manager[LocalBatch]):
     @override
     def finish(self, root: Path, state: LocalBatch, path: Path, args: BatchArgs) -> bool:
         # Compare before integrating any pending workers. Completed batches are read-only.
-        if state["status"] != "complete" and self.check != state["check"]:
+        if not _decision(
+            _journal.RESUME, state["status"] == "complete", self.check == state["check"]
+        ):
             raise ValueError("repeat the original --check command when resuming")
         return super().finish(root, state, path, args)
 
