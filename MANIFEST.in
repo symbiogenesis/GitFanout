@@ -3,3 +3,4 @@ include scripts/sync.py
 include docs/worktree-tools.md
 include scripts/check_holdfast.py
 include holdfast/Journal.hf
+include holdfast/JournalProofs.v

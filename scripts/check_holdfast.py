@@ -2,6 +2,7 @@
 """Compare pure HoldFast retirement decisions with GitFanout's standalone journal reader."""
 
 import argparse
+import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from functools import cache
@@ -27,9 +28,34 @@ PHASES = {
 }
 DISPOSITIONS = {"retired": "Retired", "retained-host-managed": "Retained"}
 SAMPLE = ROOT / "out" / "fanout" / "sample" / "state.json"
+THEOREMS = ("phase_codes", "batch_spec", "result_spec", "completed_workers")
 
 
-def evaluator(root: Path) -> Callable[[str], object]:
+def audit(gallina: str) -> None:
+    """Replay the actual translation and independently specified postconditions in Rocq."""
+    ledger = import_module("toolchain.solver_ledger")
+    rocq = import_module("toolchain.rocq_cache")
+    proof = (ROOT / "holdfast" / "JournalProofs.v").read_bytes()
+    for unit in (gallina, proof.decode("utf-8")):
+        ledger.check_kernel_profile(unit)
+        if ledger.ledger(unit):
+            raise ValueError("unexpected solver assumption in the journal proof")
+    axioms, _, _ = rocq.verify_gallina_units(
+        [("JournalSource.v", gallina.encode("utf-8")), ("JournalProofs.v", proof)],
+        audit_imports=("JournalProofs",),
+        theorem_refs=[f"JournalProof.{name}" for name in THEOREMS],
+        module_name="JournalProof",
+        prefix="gitfanout-journal-",
+        use_cache=False,
+    )
+    if axioms:
+        raise ValueError(f"unexpected assumptions in the journal proof: {axioms}")
+    print(f"Rocq checked {len(THEOREMS)} journal theorems without additional axioms.")
+
+
+def evaluator(root: Path, *, prove: bool = False) -> Callable[[str], object]:
+    if prove and sys.platform != "linux":
+        raise ValueError("--prove requires Linux or WSL with the HoldFast Rocq switch")
     tools = root.resolve() / "tools"
     package = tools / "toolchain" / "__init__.py"
     if not package.is_file():
@@ -39,6 +65,9 @@ def evaluator(root: Path) -> Callable[[str], object]:
     if pure.__file__ != str(package):
         raise ValueError("a different HoldFast toolchain is loaded")
     source = (ROOT / "holdfast" / "Journal.hf").read_bytes()
+
+    if prove:
+        audit(pure.translate(source).gallina)
 
     @cache
     def evaluate(expression: str) -> object:
@@ -159,20 +188,37 @@ def main() -> int:
     parser.add_argument(
         "--holdfast-root", type=Path, required=True, help="trusted HoldFast checkout"
     )
-    parser.add_argument("--journal", type=Path, help="also read a standalone state.json in place")
+    parser.add_argument(
+        "--journal",
+        type=Path,
+        action="append",
+        default=[],
+        help="read a standalone state.json in place (repeatable)",
+    )
+    parser.add_argument(
+        "--prove", action="store_true", help="kernel-check journal theorems on Linux or WSL"
+    )
     args = parser.parse_args()
     try:
-        evaluate = evaluator(args.holdfast_root)
+        evaluate = evaluator(args.holdfast_root, prove=args.prove)
         results = [compare(case, SAMPLE, evaluate) for case in samples()]
         print(f"HoldFast and GitFanout agree on {len(results)} journals ({sum(results)} accepted).")
-        if args.journal:
-            path = args.journal.absolute()
+        rejected = False
+        for journal in args.journal:
+            path = journal.absolute()
             accepted = compare(read_json(path), path, evaluate)
-            print("Both accepted the journal." if accepted else "Both rejected the journal.")
-            return 0 if accepted else 1
-    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+            print(f"{path} {'accepted' if accepted else 'rejected'} by both readers.")
+            rejected |= not accepted
+    except (
+        AssertionError,
+        ImportError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        subprocess.SubprocessError,
+    ) as exc:
         parser.error(str(exc))
-    return 0
+    return int(rejected)
 
 
 if __name__ == "__main__":
