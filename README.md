@@ -180,11 +180,42 @@ python -B scripts/check_holdfast.py --holdfast-root HOLDFAST
 python -B scripts/check_holdfast.py --holdfast-root HOLDFAST --journal out/fanout/change-42/state.json
 ```
 
-Exit 0 means agreement and acceptance of any supplied journal. Exit 1 means
-both readers rejected the supplied journal. Exit 2 signals a disagreement
-or an input or tool error. This bounded comparison never executes journal
-commands or changes worktrees. It supplies no proof of filesystem safety.
-The installed CLI and bootstrap keep using Python alone for these decisions.
+Repeat `--journal` to compare several standalone batches. Exit 0 means
+agreement and acceptance of all supplied journals. Exit 1 means both readers
+rejected at least one journal. Exit 2 signals a disagreement or an input
+or tool error. The comparison never executes journal commands or changes
+worktrees. The installed CLI and bootstrap keep using Python alone for
+these decisions.
+
+### Prove the journal decisions
+
+From Linux or WSL, use the trusted checkout's locked Python environment,
+checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/fd5e1735f4cf0bdedf55702de460873c8f197775/tools/README.md#native-tooling).
+Run from the GitFanout root with a Linux path for `HOLDFAST`.
+
+```console
+python3 -B scripts/check_holdfast.py --holdfast-root HOLDFAST --prove
+```
+
+The proof step translates the same HoldFast source bytes the comparison
+evaluates. It compiles the translation and the [journal theorems](holdfast/JournalProofs.v)
+without the Rocq cache, audits their assumptions and runs `rocqchk`.
+The theorems fix the phase and disposition codes and characterize both
+acceptance decisions in both directions for all natural numbers and Booleans.
+
+- Early phases require no results. Retirement and completion require
+  matching revisions. All results must be known and fit the worker count.
+  Completion also requires one result per worker.
+- A result must match the path and branch. A batch-owned worker requires
+  a retirement result with a valid revision. A host-managed worker requires
+  a retention result.
+- Given distinct worker paths and an accurate test for result-key membership,
+  acceptance at completion implies that workers and result keys have exactly
+  the same members.
+
+The proofs cover the translated predicates. The Python reader, projection
+of JSON to facts, HoldFast translation and actual filesystem operations
+remain outside these theorems.
 
 ## Project integrations
 
