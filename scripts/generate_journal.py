@@ -86,12 +86,18 @@ def table(source: bytes) -> bytes:
         ("BRANCH", "BranchCode", 4, 4),
         ("INCOMING", "IncomingCode", 3, 2),
         ("CHECKOUT", "CheckoutCode", 5, 5),
+        ("HEADER", "HeaderCode", 8, 5),
     ):
         row = "".join(
             code(f"{function}({', '.join(inputs)})", limit)
             for inputs in product(flags, repeat=arity)
         )
-        lines.append(f'{name} = "{row}"')
+        if len(row) > 64:
+            lines.append(f"{name} = (")
+            lines.extend(f'    "{row[i : i + 64]}"' for i in range(0, len(row), 64))
+            lines.append(")")
+        else:
+            lines.append(f'{name} = "{row}"')
     lines.extend(["# Column order is checkout presence, branch presence.", "RECOVERY = {"])
     for name, phase in RECEIPTS.items():
         row = "".join(

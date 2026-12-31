@@ -283,3 +283,19 @@ public bool CharacterSpec(bool oid, bool edge, Nat c)
     => NameChar(oid, edge, c) ==
        ((c >= 48 && c <= 57) || (c >= 97 && c <= 102) ||
         (!oid && ((c >= 103 && c <= 122) || (!edge && c == 45))));
+
+// All header fields can be malformed at once. Only the first failing
+// check may supply a diagnostic and only a valid header may proceed.
+public bool HeaderSpec(bool version, bool checkout, bool batch, bool supplied,
+                       bool matches, bool delegated, bool base, bool mainBranch)
+{
+    let code = HeaderCode(version, checkout, batch, supplied, matches, delegated, base, mainBranch);
+    let location = version && checkout && batch;
+    let policy = location && (!supplied || matches) && (supplied || delegated);
+    return (code == 1) == !version &&
+           (code == 2) == (version && !(checkout && batch)) &&
+           (code == 3) == (location && !policy) &&
+           (code == 4) == (policy && !base) &&
+           (code == 5) == (policy && base && !mainBranch) &&
+           (code == 0) == (policy && base && mainBranch);
+}

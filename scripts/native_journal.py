@@ -63,13 +63,16 @@ _ROW_LIMITS = (
     (None, 3, 15, 0, 0),
     (1, 1, None, 0, 0),
     (1, None, 0, 0, 0),
+    (3, 3, 3, 3, 0),
 )
 
 
 def reject_malformed(binary: Path, source: bytes) -> None:
     """Require both HoldFast executions to refuse every out-of-domain field."""
     pure = import_module("toolchain")
-    invalid: list[tuple[int, ...]] = [(kind, 0, 0, 0, 0, 0) for kind in (0, 21, 2**32 - 1)]
+    invalid: list[tuple[int, ...]] = [
+        (kind, 0, 0, 0, 0, 0) for kind in (0, len(_ROW_LIMITS) + 1, 2**32 - 1)
+    ]
     for kind, limits in enumerate(_ROW_LIMITS, 1):
         for index, bound in enumerate(limits):
             if bound is not None:
@@ -225,6 +228,10 @@ def check_installed(root: Path, source: bytes) -> None:
             flags = f"{column:0{width}b}".ljust(5, "0")
             rows.append(f"{kind} {' '.join(flags)}\n")
             expected.append(f"{code}\n")
+    for column, code in enumerate(_journal.HEADER):
+        pairs = " ".join(str((column >> shift) & 3) for shift in (6, 4, 2, 0))
+        rows.append(f"21 {pairs} 0\n")
+        expected.append(f"{code}\n")
     for phase, name in enumerate(("prepared", "removing", "removed", "complete"), 1):
         for column, code in enumerate(_journal.RECOVERY[name]):
             present, branch = divmod(column, 2)

@@ -238,6 +238,14 @@ class QualificationTests(unittest.TestCase):
 
 
 class InstalledJournalTests(unittest.TestCase):
+    def test_header_projection_checks_error_order_and_legacy_policy(self) -> None:
+        self.assertEqual(replay.check_headers(replay.ROOT, replay.SAMPLE), 256)
+        with (
+            patch.object(_journal, "HEADER", "0" * 256),
+            self.assertRaisesRegex(ValueError, "journal header diagnostic"),
+        ):
+            replay.check_headers(replay.ROOT, replay.SAMPLE)
+
     def test_all_installed_cells_against_independent_decisions(self) -> None:
         source = (replay.ROOT / "src" / "holdfast" / "Journal.hf").read_bytes()
         self.assertEqual(_journal.SOURCE_SHA256, hashlib.sha256(source).hexdigest())

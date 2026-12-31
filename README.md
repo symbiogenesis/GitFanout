@@ -227,8 +227,11 @@ requires UTF-8 with surrogate escape. Streams larger than 4 GiB minus one byte
 use the portable reader. The caller supplies a zeroed buffer with nine bytes
 per tip and four bytes for the current header.
 
-The [manager](src/gitfanout/manager.py) validates the schema, parses commit
-IDs and gathers path, branch and ownership facts. It compares counts
+The [manager](src/gitfanout/manager.py) projects the journal header into
+eight flags. HoldFast checks version, checkout and batch identity, policy,
+base commit and branch in that order. Only a project manager may accept
+a missing policy. An explicit null or a different policy always fails.
+The manager gathers path, branch and ownership facts and compares counts
 directly for any batch size. Four bits select the row. They indicate
 whether results are empty, all result keys are known, the result count
 fits the worker count and the counts are equal. The phase, validation policy and revision agreement
@@ -267,7 +270,7 @@ links here, regenerate the journal data, then rerun qualification and
 the [development checks](#development). Keep a checkout of the pinned
 revision available when newer consumer pins land in HoldFast.
 
-Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/a7cd49ece2734487e173a14385176514de86bf53)
+Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/fd4efccecb07db83b4e8f9e92944f13d99a52bdb)
 with its Python 3.15.3 environment and checked parser set up. The developer
 commands import code from this checkout. Replace `HOLDFAST` with its path.
 After changing the HoldFast rules, run the generator from GitFanout, review
@@ -322,6 +325,9 @@ verdicts independently of both the Python reader and the HoldFast rules.
   Each of the three counts ranges over zero, one and the two largest
   `u32` values. These representatives cover every ordering and equality
   pattern of the counts, including tests against zero.
+- Header checks cross valid and invalid version, checkout, batch, base
+  and branch values with omitted, null, matching and nonmatching policies.
+  Both standalone and project readers must return the first expected error.
 - Temporary standalone JSON journals pair a worker on a branch with a
   detached, host-managed checkout. The check requires the expected
   decisions for completion, interruption and inconsistent results.
@@ -331,7 +337,8 @@ verdicts independently of both the Python reader and the HoldFast rules.
   native driver. Separate variants must expose a missing descendant
   check, a changed branch tip, a recreated worktree, premature completion,
   a skipped removal receipt, a negated ignore match, an exact-base
-  mismatch, an extra hexadecimal letter and a shortened lane limit.
+  mismatch, an extra hexadecimal letter, a shortened lane limit and
+  an omitted standalone policy.
   The check also rejects oversized arguments, changed receipt hashes and
   shortened, extended or altered replies.
 
@@ -369,7 +376,7 @@ compiler. The Rocq theorems cover the natural-number predicates only.
 ### Prove the journal decisions
 
 From Linux or WSL, use the trusted checkout's locked Python environment,
-checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/a7cd49ece2734487e173a14385176514de86bf53/tools/README.md#native-tooling).
+checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/fd4efccecb07db83b4e8f9e92944f13d99a52bdb/tools/README.md#native-tooling).
 Run from the GitFanout root with a Linux path for `HOLDFAST`.
 
 ```console

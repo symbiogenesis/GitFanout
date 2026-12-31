@@ -57,6 +57,7 @@ PROPERTIES = (
     "ReceiptStepSpec",
     "WidthSpec",
     "CharacterSpec",
+    "HeaderSpec",
 )
 COLLECTIONS = ("CompletedWorkers", "PrefixScan", "ValidationRequired")
 CASES = {
@@ -282,11 +283,56 @@ def samples() -> Iterator[dict[str, object]]:
         }
 
 
+def check_headers(root: Path, path: Path) -> int:
+    """Exercise field projection and the original first-error order, including omitted policy."""
+
+    class Project(manager.Manager[manager.Batch]):
+        policy = "project"
+
+    _, _, sample = next(journal_cases.mixed_journals(root))
+    total = 0
+    location = "journal belongs to a different integration checkout or batch"
+    for reader in (Local([]), Project()):
+        errors = (
+            ("version", True, "unsupported fanout journal"),
+            ("root", "other", location),
+            ("batch", "different", location),
+            ("policy", None, "journal belongs to a different validation policy"),
+            ("base", "invalid", "invalid local base"),
+            ("branch", "topic", "invalid batch branch"),
+        )
+        for alternate, *bad in product((False, True), repeat=7):
+            case = {**sample, "policy": reader.policy}
+            expected = ""
+            for changed, (key, value, message) in zip(bad, errors, strict=True):
+                invalid = changed
+                if alternate and key == "policy":
+                    if invalid:
+                        case[key] = "other"
+                    else:
+                        del case[key]
+                        invalid = isinstance(reader, Local)
+                elif invalid:
+                    case[key] = value
+                if invalid and not expected:
+                    expected = message
+            actual = ""
+            try:
+                reader._validated(case, path, root)
+            except ValueError as exc:
+                actual = str(exc)
+            if actual != expected:
+                raise ValueError(f"journal header diagnostic {actual!r}, expected {expected!r}")
+            total += 1
+    return total
+
+
 def qualify_journals(evaluate: Callable[[Decision], object]) -> None:
     """Run known-answer JSON controls with the standalone reader and the same evaluator."""
     with tempfile.TemporaryDirectory(prefix="gitfanout-qualification-") as name:
         root = Path(name).resolve()
         path = root / "out" / "fanout" / "sample" / "state.json"
+        print(f"Validated {check_headers(root, path)} journal header combinations.")
         outcomes: dict[str, bool] = {}
         for label, expected, case in journal_cases.mixed_journals(root):
             write_json(path, case)
@@ -395,6 +441,14 @@ def qualify_recovery(root: Path, source: bytes) -> None:
             b"20 0 80 0 0 0",
             True,
             False,
+        ),
+        (
+            b"!supplied && delegated",
+            b"!supplied",
+            "HeaderCode(true, true, true, false, false, false, true, true)",
+            b"21 3 2 0 3 0",
+            3,
+            0,
         ),
     )
     for guard, replacement, call, row, original, modified in controls:
