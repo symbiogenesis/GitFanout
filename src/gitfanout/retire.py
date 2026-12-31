@@ -13,6 +13,7 @@ from typing import Literal, Never
 
 from . import _journal, worktree
 from .atomic import read_json, write_json
+from .worktree import _decision
 
 
 class RetirementError(ValueError):
@@ -79,7 +80,7 @@ def _text(value: object, label: str) -> str:
 def _absolute(value: object, label: str) -> str:
     name = _text(value, label)
     path = Path(name)
-    if not path.is_absolute() or ".." in path.parts:
+    if not _decision(_journal.HANDOFF, path.is_absolute(), ".." in path.parts):
         raise RetirementError(f"invalid lane {label}")
     return name
 
@@ -203,11 +204,10 @@ def _tree_safe(path: Path, *, checkout: bool = False, collect: bool = True) -> l
             if child.is_junction() or child.is_mount():
                 raise RetirementError(f"output directory redirects or is mounted: {child}")
             if child.is_symlink():
-                if (
-                    child.readlink().is_absolute()
-                    or name.endswith(".lock")
-                    or not child.resolve(strict=True).is_relative_to(path)
-                ):
+                code = worktree._code(
+                    _journal.FOLLOW, child.readlink().is_absolute(), name.endswith(".lock")
+                )
+                if code != "1" or not child.resolve(strict=True).is_relative_to(path):
                     raise RetirementError(f"output directory redirects outside its tree: {child}")
                 # Python venv lib64 -> lib is retained by the enclosing rename.
                 # Its real target is traversed, and its locks held, independently below.
@@ -221,10 +221,11 @@ def _tree_safe(path: Path, *, checkout: bool = False, collect: bool = True) -> l
     return found
 
 
-def _require_removable(record: worktree.Worktree) -> None:
-    if record.locked or record.prunable:
-        state = "locked" if record.locked else "unavailable"
-        reason = record.lock_reason if record.locked else record.prunable_reason
+def _require_removable(record: worktree.Worktree, *, owned: bool = True) -> None:
+    code = worktree._code(_journal.AVAILABILITY, owned, record.locked, record.prunable)
+    if code != "0":
+        state = "locked" if code == "1" else "unavailable"
+        reason = record.lock_reason if code == "1" else record.prunable_reason
         detail = f" ({reason!r})" if reason is not None else ""
         raise RetirementError(f"worktree is {state}{detail}: {record.path}")
 
@@ -245,8 +246,7 @@ def snapshot(
         record = next((item for item in records[1:] if Path(item.path) == path), None)
         if record is None:
             raise RetirementError(f"not a dedicated registered checkout: {path}")
-        if owned:
-            _require_removable(record)
+        _require_removable(record, owned=owned)
         verified, admin = worktree._verify_details(
             root,
             path,
@@ -283,10 +283,15 @@ def _archive(root: Path, record: LaneRecord, archive_root: Path) -> tuple[Path, 
     _plain(root)
     _plain(archive_root)
     allowed = root / "out" / "fanout"
-    if not archive_root.is_relative_to(allowed) or archive_root == allowed:
+    code = worktree._code(
+        _journal.ARCHIVE,
+        archive_root.is_relative_to(allowed),
+        archive_root == allowed,
+        archive_root.is_relative_to(record.path),
+    )
+    if code == "1":
         raise RetirementError(f"retention destination must be beneath {allowed}")
-    path = Path(record.path)
-    if archive_root.is_relative_to(path):
+    if code != "0":
         raise RetirementError("retention destination is inside the retiring worktree")
     encoded = json.dumps(record_dict(record), sort_keys=True).encode()
     digest = hashlib.sha256(encoded).hexdigest()[:16]
@@ -324,11 +329,12 @@ def _check_identity(
             return False
         current = matches[0]
         _require_removable(current)
-        if (current.head, current.branch, current.lane, current.lane_root) != (
-            record.head,
-            record.branch,
-            record.lane,
-            record.lane_root,
+        if not _decision(
+            _journal.WORKER,
+            current.head == record.head,
+            current.branch == record.branch,
+            current.lane == record.lane,
+            current.lane_root == record.lane_root,
         ):
             raise RetirementError("worker HEAD, branch or output lane changed after handoff")
         verified = snapshot(root, path, owned=True, records=records)
@@ -360,9 +366,9 @@ def _branch_safe(
         return False
     ref = f"refs/heads/{record.branch}"
     current = _git(root, "rev-parse", "--verify", "--quiet", ref, allowed=(0, 1)).decode().strip()
-    code = _journal.BRANCH[
-        8 * removing + 4 * bool(current) + 2 * (current == record.head) + (current == revision)
-    ]
+    code = worktree._code(
+        _journal.BRANCH, removing, bool(current), current == record.head, current == revision
+    )
     if code == "0":
         return False
     if code == "3":
@@ -372,7 +378,9 @@ def _branch_safe(
     elif code != "1":
         raise RetirementError("worker branch changed after handoff")
     for item in records if records is not None else _registered(root):
-        if item.branch == record.branch and (not removing or item.path != record.path):
+        if not _decision(
+            _journal.FREE_BRANCH, item.branch == record.branch, removing, item.path == record.path
+        ):
             raise RetirementError(f"worker branch is checked out at {item.path}")
     return True
 
@@ -397,7 +405,7 @@ def _retain_host(path: Path, destination: Path, retaining: Callable[[str], None]
         if not raw:
             continue
         relative = Path(os.fsdecode(raw).rstrip("/"))
-        if not relative.parts or relative.anchor or ".." in relative.parts:
+        if not worktree._relative(relative):
             raise RetirementError("Git returned an escaping ignored output")
         entries.append(relative)
     moved: set[Path] = set()

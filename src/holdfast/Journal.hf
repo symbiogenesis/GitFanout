@@ -307,6 +307,78 @@ public bool NameChar(bool oid, bool boundary, Nat code)
     }
 }
 
+// Complete device names in the lowercase lane alphabet. The caller
+// starts at StartDevice, consumes one code point per step and rejects
+// exactly state 1 at end of input. States 0 and 1 have no successors.
+public const Nat StartDevice = 2;
+public const Nat DeviceDigit = 13;
+
+public Nat ContinueDevice(bool matches, Nat target)
+{
+    if (matches) { return target; }
+    else { return 0; }
+}
+
+// a, c, l, n, p
+public Nat DeviceInitial(Nat c)
+{
+    if (c == 97) { return 3; }
+    else
+    {
+        if (c == 99) { return 4; }
+        else
+        {
+            if (c == 108) { return 5; }
+            else
+            {
+                if (c == 110) { return 6; }
+                else { return ContinueDevice(c == 112, 7); }
+            }
+        }
+    }
+}
+
+// au, co, lp, nu, pr
+public Nat DevicePair(Nat state, Nat c)
+{
+    if (state == 3) { return ContinueDevice(c == 117, 8); }
+    else
+    {
+        if (state == 4) { return ContinueDevice(c == 111, 9); }
+        else
+        {
+            if (state == 5) { return ContinueDevice(c == 112, 10); }
+            else
+            {
+                if (state == 6) { return ContinueDevice(c == 117, 11); }
+                else { return ContinueDevice(state == 7 && c == 114, 12); }
+            }
+        }
+    }
+}
+
+// aux, con, nul, prn are complete. com and lpt need a final digit 1..9.
+public Nat DeviceStep(Nat state, Nat c)
+{
+    if (state == StartDevice) { return DeviceInitial(c); }
+    else
+    {
+        if (state < 8) { return DevicePair(state, c); }
+        else
+        {
+            let done = (state == 8 && c == 120) || (state == 9 && c == 110) ||
+                       (state == 11 && c == 108) || (state == 12 && c == 110);
+            let digit = state == DeviceDigit && c >= 49 && c <= 57;
+            if (done || digit) { return 1; }
+            else
+            {
+                return ContinueDevice((state == 9 && c == 109) || (state == 10 && c == 116),
+                                      DeviceDigit);
+            }
+        }
+    }
+}
+
 // Report the first invalid field in wire order. A historical project
 // journal can omit its policy. A present policy must always match.
 public Nat HeaderCode(bool version, bool checkout, bool batch, bool supplied,
@@ -332,6 +404,55 @@ public Nat HeaderCode(bool version, bool checkout, bool batch, bool supplied,
         }
     }
 }
+
+// Path components and literal OS names are projected by the host. Test
+// lexical scope before resolving any proposed edit or ignored output.
+public bool RelativeEntry(bool nonempty, bool anchored, bool parent, bool admin, bool reserved)
+    => nonempty && !(anchored || parent || admin || reserved);
+
+// A retention root must be strictly inside batch storage but outside the
+// checkout being retired. Storage errors take diagnostic precedence.
+public Nat ArchiveCode(bool inside, bool same, bool worker)
+{
+    if (!inside || same) { return 1; }
+    else
+    {
+        if (worker) { return 2; }
+        else { return 0; }
+    }
+}
+
+// Host-managed registrations may be locked. A batch-owned worker must
+// pass the same lock and availability checks at handoff and removal.
+public Nat Availability(bool batchOwned, bool locked, bool prunable)
+{
+    if (batchOwned && locked) { return 1; }
+    else
+    {
+        if (batchOwned && prunable) { return 2; }
+        else { return 0; }
+    }
+}
+
+public bool SameWorker(bool head, bool branch, bool lane, bool root)
+    => head && branch && lane && root;
+
+// Only the registration being removed may still occupy the worker branch.
+// After removal there are no exceptions for a reused path.
+public bool BranchFree(bool sameBranch, bool removing, bool samePath)
+    => !sameBranch || (removing && samePath);
+
+public bool Dedicated(bool single, bool bare) => single && !bare;
+
+public bool HandoffPath(bool absolute, bool parent) => absolute && !parent;
+
+public bool CanFollow(bool absolute, bool lock) => !absolute && !lock;
+
+public bool Argument(bool first, bool empty, bool nul)
+    => !nul && !(first && empty);
+
+public bool ExplicitCheck(bool nonempty, bool valid, bool accepts)
+    => accepts && nonempty && valid;
 
 // Protocol for replaying packed decision rows. The caller parses each
 // field as a u32. Reject malformed flags, padding and diagnostic codes.
@@ -485,7 +606,58 @@ public Nat PackedRow(Nat kind, Nat a, Nat b, Nat c, Nat d, Nat e)
                                             c >= 2, c % 2 == 1, d >= 2, d % 2 == 1);
                     return CheckedCode(header, 5);
                 }
-                else { return Rejected; }
+                else
+                {
+                    if (kind == 32 && c == 0 && d == 0 && e == 0)
+                    {
+                        return CheckedCode(DeviceStep(a, b), DeviceDigit);
+                    }
+                    else { return Rejected; }
+                }
+            }
+        }
+    }
+}
+
+public Nat RetirementRow(Nat kind, bool a, bool b, bool c, bool d, bool e)
+{
+    if (kind == 22) { return Verdict(RelativeEntry(a, b, c, d, e)); }
+    else
+    {
+        if (kind == 23) { return CheckedCode(ArchiveCode(a, b, c), 2); }
+        else
+        {
+            if (kind == 24) { return CheckedCode(Availability(a, b, c), 2); }
+            else
+            {
+                if (kind == 25) { return Verdict(SameWorker(a, b, c, d)); }
+                else
+                {
+                    if (kind == 26) { return Verdict(BranchFree(a, b, c)); }
+                    else { return Rejected; }
+                }
+            }
+        }
+    }
+}
+
+public Nat InputRow(Nat kind, bool a, bool b, bool c, bool d, bool e)
+{
+    if (kind == 27) { return Verdict(Dedicated(a, b)); }
+    else
+    {
+        if (kind == 28) { return Verdict(HandoffPath(a, b)); }
+        else
+        {
+            if (kind == 29) { return Verdict(CanFollow(a, b)); }
+            else
+            {
+                if (kind == 30) { return Verdict(Argument(a, b, c)); }
+                else
+                {
+                    if (kind == 31) { return Verdict(ExplicitCheck(a, b, c)); }
+                    else { return Rejected; }
+                }
             }
         }
     }
@@ -510,7 +682,28 @@ public Nat Process(Nat kind, Nat a, Nat b, Nat c, Nat d, Nat e)
                     {
                         return WorktreeRow(kind, a == 1, b == 1, c == 1, d == 1, e == 1);
                     }
-                    else { return PackedRow(kind, a, b, c, d, e); }
+                    else
+                    {
+                        if (kind <= 21 || kind == 32)
+                        {
+                            return PackedRow(kind, a, b, c, d, e);
+                        }
+                        else
+                        {
+                            if (!flags) { return Rejected; }
+                            else
+                            {
+                                if (kind <= 26)
+                                {
+                                    return RetirementRow(kind, a == 1, b == 1, c == 1, d == 1, e == 1);
+                                }
+                                else
+                                {
+                                    return InputRow(kind, a == 1, b == 1, c == 1, d == 1, e == 1);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

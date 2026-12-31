@@ -16,6 +16,7 @@ from typing import Literal, NotRequired, TypedDict, cast
 
 from . import _journal, retire, worktree
 from .atomic import read_json, write_json
+from .worktree import _decision
 
 _STATUSES = frozenset(_journal.PHASES)
 _JOURNAL_ERRORS = {
@@ -313,10 +314,6 @@ def _digest(target: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _decision(row: str, *facts: bool) -> bool:
-    return worktree._code(row, *facts) == "1"
-
-
 def _check_edits(paths: list[str], message: str | None) -> None:
     if not _decision(
         _journal.EDIT, bool(paths), message is not None, bool((message or "").strip())
@@ -328,14 +325,7 @@ def _selected_file(root: Path, name: str) -> str:
     """Allow a regular file or an explicit deletion within the checkout."""
     relative = Path(name)
     target = root / relative
-    if (
-        not relative.parts
-        or relative.anchor
-        or ".." in relative.parts
-        or any(part.casefold() == ".git" for part in relative.parts)
-        or (sys.platform == "win32" and os.path.isreserved(name))
-        or target.resolve() != target
-    ):
+    if not worktree._relative(relative, edit=name) or target.resolve() != target:
         raise FanoutError(f"--path must name an individual file inside this checkout: {name}")
     try:
         entry = target.lstat()
@@ -425,13 +415,13 @@ def _validate_workers(root: Path, value: dict[str, object], column: int) -> None
         if not isinstance(result, dict) or not isinstance(status := result.get("status"), str):
             raise FanoutError(f"invalid retirement result for {path}")
         row = _journal.RESULT.get(status)
-        index = (
-            8 * record.owned
-            + 4 * (result.get("path") == path)
-            + 2 * (result.get("branch", _MISSING) == record.branch)
-            + worktree.is_commit_id(result.get("revision"))
-        )
-        if row is None or row[index] != "1":
+        if row is None or not _decision(
+            row,
+            record.owned,
+            result.get("path") == path,
+            result.get("branch", _MISSING) == record.branch,
+            worktree.is_commit_id(result.get("revision")),
+        ):
             raise FanoutError(f"invalid retirement result for {path}")
 
 
