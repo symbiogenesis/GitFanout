@@ -8,14 +8,18 @@ public const Nat Integrated = 3;
 public const Nat Retiring = 4;
 public const Nat Complete = 5;
 
-public bool AcceptBatch(Nat phase, bool revisionsAgree, Nat workers, Nat results, Nat known)
+public bool AcceptShape(Nat phase, bool revisionsAgree, bool empty, bool recognized,
+                        bool fits, bool full)
 {
     let early = phase == Initialized || phase == Integrating || phase == Integrated;
     let closing = phase == Retiring || phase == Complete;
-    let validProgress = (early && results == 0) || (closing && revisionsAgree);
-    return validProgress && results == known && results <= workers
-        && (phase != Complete || results == workers);
+    let validProgress = (early && empty) || (closing && revisionsAgree);
+    return validProgress && recognized && fits && (phase != Complete || full);
 }
+
+public bool AcceptBatch(Nat phase, bool revisionsAgree, Nat workers, Nat results, Nat known)
+    => AcceptShape(phase, revisionsAgree, results == 0, results == known,
+                   results <= workers, results == workers);
 
 public const Nat Retired = 1;
 public const Nat Retained = 2;
@@ -38,13 +42,13 @@ public Nat CanonicalPhase(Nat phase)
 }
 
 // Project managers supply their own validated-revision contracts.
-public Nat BatchCode(Nat phase, bool delegated, bool agreed,
-                     Nat workers, Nat results, Nat known)
+public Nat ShapeCode(Nat phase, bool delegated, bool agreed, bool empty, bool recognized,
+                     bool fits, bool full)
 {
     let current = CanonicalPhase(phase);
     let valid = delegated || agreed;
     let closing = current == Retiring || current == Complete;
-    if (AcceptBatch(current, valid, workers, results, known))
+    if (AcceptShape(current, valid, empty, recognized, fits, full))
     {
         return 0;
     }
@@ -53,15 +57,20 @@ public Nat BatchCode(Nat phase, bool delegated, bool agreed,
         if (closing && !valid) { return 1; }
         else
         {
-            if (!closing && results != 0) { return 2; }
+            if (!closing && !empty) { return 2; }
             else
             {
-                if (results != known || results > workers) { return 3; }
+                if (!recognized || !fits) { return 3; }
                 else { return 4; }
             }
         }
     }
 }
+
+public Nat BatchCode(Nat phase, bool delegated, bool agreed,
+                     Nat workers, Nat results, Nat known)
+    => ShapeCode(phase, delegated, agreed, results == 0, results == known,
+                 results <= workers, results == workers);
 
 // The caller must supply the original command before continuing a mutable batch.
 public bool CanResume(bool completed, bool sameCommand) => completed || sameCommand;
@@ -258,5 +267,42 @@ public Nat CheckoutCode(bool localRef, bool stable, bool expected, bool atBase, 
                 }
             }
         }
+    }
+}
+
+// Character roles increase from interior lane bytes to endpoints and
+// finally the lowercase hexadecimal alphabet. Zero rejects a nonmember.
+public Nat NameRole(Nat code)
+{
+    if ((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) { return 3; }
+    else
+    {
+        if (code >= 103 && code <= 122) { return 2; }
+        else
+        {
+            if (code == 45) { return 1; }
+            else { return 0; }
+        }
+    }
+}
+
+public const Nat MaxLane = 80;
+public const Nat ShortOid = 40;
+public const Nat LongOid = 64;
+
+// A single-character lane has two coincident endpoints.
+public bool NameWidth(bool oid, Nat width)
+{
+    if (oid) { return width == ShortOid || width == LongOid; }
+    else { return width >= 1 && width <= MaxLane; }
+}
+
+public bool NameChar(bool oid, bool boundary, Nat code)
+{
+    if (oid) { return NameRole(code) == 3; }
+    else
+    {
+        if (boundary) { return NameRole(code) >= 2; }
+        else { return NameRole(code) >= 1; }
     }
 }

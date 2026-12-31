@@ -359,9 +359,14 @@ def _commit_edits(root: Path, names: list[str], message: str) -> None:
 
 
 def _batch_error(column: int, workers: int, results: int, known: int) -> None:
-    """Preserve zero, ordering and equality while indexing the HoldFast decision table."""
-    rank = {count: n for n, count in enumerate(sorted({0, workers, results, known}))}
-    code = _journal.BATCH[rank[workers], rank[results], rank[known]][column]
+    """Project arbitrary-size counts directly into the HoldFast diagnostic table."""
+    shape = (
+        8 * (results == 0)
+        + 4 * (results == known)
+        + 2 * (results <= workers)
+        + (results == workers)
+    )
+    code = _journal.BATCH[shape][column]
     if code != "0":
         raise FanoutError(_JOURNAL_ERRORS.get(code, "invalid journal diagnostic"))
 

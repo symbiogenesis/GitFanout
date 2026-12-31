@@ -2,6 +2,7 @@
 """Exercise the optional journal comparison without requiring a HoldFast checkout."""
 
 import hashlib
+import re
 import tempfile
 import unittest
 from itertools import product
@@ -189,6 +190,18 @@ class QualificationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "clean HoldFast"):
                     replay.qualification_revision(root)
 
+    def test_wrong_compiler_stops_qualification_before_evaluation(self) -> None:
+        with (
+            patch("sys.argv", ["check_holdfast.py", "--holdfast-root", ".", "--qualify"]),
+            patch.object(replay, "qualification_revision", side_effect=ValueError("wrong pin")),
+            patch.object(replay, "evaluator") as setup,
+            patch("sys.stderr"),
+            self.assertRaises(SystemExit) as failed,
+        ):
+            replay.main()
+        self.assertEqual(failed.exception.code, 2)
+        setup.assert_not_called()
+
     def test_qualification_requests_both_proof_and_native_and_stops_on_failure(self) -> None:
         with (
             patch("sys.argv", ["check_holdfast.py", "--holdfast-root", ".", "--qualify"]),
@@ -221,30 +234,29 @@ class InstalledJournalTests(unittest.TestCase):
         self.assertEqual(_journal.SOURCE_SHA256, hashlib.sha256(source).hexdigest())
         reference = dict(journal_cases.matrix())
         counts = journal_cases.COUNTS
-        self.assertEqual(len(_journal.BATCH), 12)
+        self.assertEqual(len(_journal.BATCH), 16)
         self.assertEqual(len(_journal.RESULT), 2)
-        for (workers, results, known), row in _journal.BATCH.items():
+        for row in _journal.BATCH:
             self.assertEqual(len(row), 24)
-            for column, code in enumerate(row):
+        for workers, results, known in product(counts, repeat=3):
+            for column in range(24):
                 phase = column // 4 + 1
                 call = replay.Decision(
                     "AcceptBatch",
-                    (
-                        1 if phase == 6 else phase,
-                        bool(column % 4),
-                        counts[workers],
-                        counts[results],
-                        counts[known],
-                    ),
+                    (1 if phase == 6 else phase, bool(column % 4), workers, results, known),
                 )
-                self.assertEqual(code == "0", reference[call], call)
                 if reference[call]:
-                    manager._batch_error(column, counts[workers], counts[results], counts[known])
+                    manager._batch_error(column, workers, results, known)
                 else:
                     with self.assertRaises(manager.FanoutError):
-                        manager._batch_error(
-                            column, counts[workers], counts[results], counts[known]
-                        )
+                        manager._batch_error(column, workers, results, known)
+        # Order comparisons must remain exact beyond the represented u32 replay.
+        huge = 1 << 256
+        manager._batch_error(17, huge, huge, huge)
+        with self.assertRaisesRegex(manager.FanoutError, "unfinished workers"):
+            manager._batch_error(17, huge, huge - 1, huge - 1)
+        with self.assertRaisesRegex(manager.FanoutError, "unknown worker"):
+            manager._batch_error(17, huge, huge + 1, huge + 1)
         for name, status in (("retired", 1), ("retained-host-managed", 2)):
             self.assertEqual(len(_journal.RESULT[name]), 16)
             for i, code in enumerate(_journal.RESULT[name]):
@@ -252,6 +264,24 @@ class InstalledJournalTests(unittest.TestCase):
                     "AcceptResult", (bool(i & 8), status, bool(i & 4), bool(i & 2), bool(i & 1))
                 )
                 self.assertEqual(code == "1", reference[call], call)
+
+    def test_holdfast_name_patterns_match_original_grammar(self) -> None:
+        slug = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?")
+        oid = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+        for size in range(130):
+            word = "a" * size
+            self.assertEqual(worktree.portable_name(word), bool(slug.fullmatch(word)))
+            self.assertEqual(worktree.is_commit_id(word), bool(oid.fullmatch(word)))
+        for char in (*map(chr, range(256)), "\uff18", "\u03c3", "\udcff", "\U0010ffff"):
+            for name in (char, char + "x", "x" + char, "x" + char + "y"):
+                self.assertEqual(worktree.portable_name(name), bool(slug.fullmatch(name)), name)
+            for size in (40, 64):
+                for index in (0, size // 2, size - 1):
+                    name = "b" * index + char + "a" * (size - index - 1)
+                    self.assertEqual(worktree.is_commit_id(name), bool(oid.fullmatch(name)), name)
+        for name in ("con", "prn", "aux", "nul", "lpt1", "com9"):
+            self.assertFalse(worktree.portable_name(name))
+            self.assertTrue(worktree.portable_name(name + "-x"))
 
     def test_project_revision_and_historical_phases(self) -> None:
         class Project(manager.Manager[manager.Batch]):

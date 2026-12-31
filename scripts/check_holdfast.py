@@ -35,6 +35,9 @@ THEOREMS = (
     "completed_workers",
     "batch_code_spec",
     "batch_shape",
+    "direct_diagnostic",
+    "width_spec",
+    "character_spec",
     "resume_spec",
     "edit_spec",
     "inspect_spec",
@@ -341,6 +344,22 @@ def qualify_recovery(root: Path, source: bytes) -> None:
             5,
             0,
         ),
+        (
+            b"code <= 102",
+            b"code <= 103",
+            "NameChar(true, false, 103)",
+            b"19 1 0 103 0 0",
+            False,
+            True,
+        ),
+        (
+            b"width <= MaxLane",
+            b"width < MaxLane",
+            "NameWidth(false, 80)",
+            b"20 0 80 0 0 0",
+            True,
+            False,
+        ),
     )
     for guard, replacement, call, row, original, modified in controls:
         kind = "bool" if type(original) is bool else "Nat"
@@ -351,7 +370,9 @@ def qualify_recovery(root: Path, source: bytes) -> None:
             raise ValueError(f"evaluator missed the changed policy for {call}")
         output = native_journal.lower_and_run(root, changed, row + b"\n")
         native_journal.verify_output(output, f"{int(modified)}\n".encode("ascii"))
-    print("Detected changed namespace, isolation, identity, recovery and transition rules.")
+    print(
+        "Detected changed grammar, namespace, isolation, identity, recovery and transition rules."
+    )
 
 
 def audit_branches(root: Path) -> None:

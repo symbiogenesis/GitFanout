@@ -169,6 +169,14 @@ constants only. It ships in the standard Python package and in the same
 verified source cache as the manager. Reading a journal needs no compiler,
 additional process, network request or native extension.
 
+HoldFast specifies the lengths and permitted characters of lane names,
+batch names and lowercase Git object IDs. The generator checks the widths
+and emits character classes and repetition counts for the host's compiled
+regular expressions. A lane can contain a hyphen only in its interior.
+The host also applies Windows device restrictions on every platform.
+The self-contained source loader checks its own inputs before this data
+is available.
+
 [Worktree verification](src/gitfanout/worktree.py) projects Git's ref and
 registration, the requested branch and the base commit into HoldFast.
 The decision selects the first identity error or an ancestry probe. Even
@@ -209,10 +217,10 @@ aborts planning before checkout creation. Keep the portable default on
 other platforms and in source caches without the compiler.
 
 The [manager](src/gitfanout/manager.py) validates the schema, parses commit
-IDs and gathers path, branch and ownership facts. It ranks zero, the worker
-count, the result count and the number of known results in increasing order.
-This preserves equality and ordering for arbitrary batch sizes. The rank
-tuple selects a row. The phase, validation policy and revision agreement
+IDs and gathers path, branch and ownership facts. It compares counts
+directly for any batch size. Four bits select the row. They indicate
+whether results are empty, all result keys are known, the result count
+fits the worker count and the counts are equal. The phase, validation policy and revision agreement
 select the diagnostic. An absent branch field differs from an explicit null
 branch on a detached worker. A project manager can delegate revision checks
 to its own policy and register historical phases with no retirement results.
@@ -311,9 +319,10 @@ verdicts independently of both the Python reader and the HoldFast rules.
   and accept a case the original rejects in both the evaluator and the
   native driver. Separate variants must expose a missing descendant
   check, a changed branch tip, a recreated worktree, premature completion,
-  a skipped removal receipt, a negated ignore match and an exact-base
-  mismatch. The check also rejects oversized arguments, changed receipt
-  hashes and shortened, extended or altered replies.
+  a skipped removal receipt, a negated ignore match, an exact-base
+  mismatch, an extra hexadecimal letter and a shortened lane limit.
+  The check also rejects oversized arguments, changed receipt hashes and
+  shortened, extended or altered replies.
 
 Qualification covers these decision classes and controls. It cannot establish
 correct translation or native execution for every possible input, or
@@ -371,6 +380,12 @@ edit theorems characterize every combination of the supplied flags.
 - Given distinct worker paths and an accurate test for result-key membership,
   acceptance at completion implies that workers and result keys have exactly
   the same members.
+
+The name proofs characterize all natural-number character codes and widths.
+Native replay compares character membership across all byte values and
+selected larger codes. The package tests compare the installed patterns
+with the earlier expressions at endpoints, interiors and length boundaries.
+The host regular expression engine remains outside the proofs.
 
 The checkout proofs identify the conditions for accepting a registration,
 including the ancestry result, and characterize ignore matches, storage

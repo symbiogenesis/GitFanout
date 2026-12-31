@@ -16,12 +16,12 @@ lazy import json
 lazy import shutil
 lazy import subprocess
 
-lazy from . import _journal
+from . import _journal
 lazy from .bootstrap import require_git
 
 DIRECTORY: Final = ".worktrees"
-_SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?")
-_COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+_SLUG = re.compile(_journal.LANE)
+_COMMIT = re.compile(_journal.OID)
 _GIT_OVERRIDES = frozenset(
     {
         "GIT_DIR",
