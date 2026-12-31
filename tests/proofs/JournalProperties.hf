@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+// Linked after the declarations of Journal.hf for proof replay only.
+// Each property must reduce to true for every combination of its flags.
+
+public bool ResumeSpec(bool done, bool same)
+    => CanResume(done, same) == (done || same);
+
+public bool EditSpec(bool paths, bool message, bool nonblank)
+    => CanEdit(paths, message, nonblank) ==
+       ((!paths && !message) || (paths && message && nonblank));
+
+public bool InspectSpec(bool retiring, bool paths, bool message)
+    => InspectHead(retiring, paths, message) == (retiring && !(paths || message));
+
+public bool ReuseSpec(bool retiring, bool paths, bool message, bool same, bool current)
+    => CanReuse(retiring, paths, message, same, current) ==
+       (retiring && !paths && !message && same && current);
+
+public bool PrefixSpec(bool blocked, bool occupied, bool below, bool last)
+{
+    let code = PrefixCode(blocked, occupied, below, last);
+    if (occupied && last) { return code == 1; }
+    else
+    {
+        if (blocked || occupied || (last && below)) { return code == 2; }
+        else { return code == 0; }
+    }
+}
+
+public bool BranchSpec(bool removing, bool found, bool same, bool current)
+{
+    let code = BranchCode(removing, found, same, current);
+    if (found)
+    {
+        if (same)
+        {
+            if (removing || current) { return code == 1; }
+            else { return code == 2; }
+        }
+        else { return code == 4; }
+    }
+    else
+    {
+        if (removing) { return code == 3; }
+        else { return code == 0; }
+    }
+}
+
+public bool IgnoreSpec(bool source, bool inside, bool same, bool below, bool negated)
+    => AllowIgnore(source, inside, same, below, negated) ==
+       (source && inside && !same && below && !negated);
+
+public bool ReservedSpec(bool workers, bool output, bool top, bool journal)
+    => ReservedPath(workers, output, top, journal) ==
+       (workers || (output && top) || (output && journal));
+
+public bool IncomingSpec(bool merged, bool based, bool single)
+{
+    let code = IncomingCode(merged, based, single);
+    if (merged) { return code == 0; }
+    else
+    {
+        if (single && !based) { return code == 2; }
+        else { return code == 1; }
+    }
+}
+
+public bool CheckoutSpec(bool local, bool stable, bool expected, bool base, bool exact)
+{
+    let code = CheckoutCode(local, stable, expected, base, exact);
+    return (code == 1) == !local &&
+           (code == 2) == (local && !stable) &&
+           (code == 3) == (local && stable && !expected) &&
+           (code == 0) == (local && stable && expected && base) &&
+           (code == 5) == (local && stable && expected && !base && exact) &&
+           (code == 4) == (local && stable && expected && !base && !exact);
+}
+
+public bool CheckoutPermission(bool local, bool stable, bool expected, bool base, bool exact, bool ancestor)
+{
+    let code = CheckoutCode(local, stable, expected, base, exact);
+    return (code == 0 || (code == 4 && ancestor)) ==
+           (local && stable && expected && (base || (!exact && ancestor)));
+}

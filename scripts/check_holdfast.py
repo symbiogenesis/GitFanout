@@ -28,6 +28,19 @@ ROOT = Path(__file__).resolve().parents[1]
 PHASES = generate_journal.PHASES
 DISPOSITIONS = generate_journal.DISPOSITIONS
 SAMPLE = ROOT / "out" / "fanout" / "sample" / "state.json"
+PROPERTIES = (
+    "ResumeSpec",
+    "EditSpec",
+    "InspectSpec",
+    "ReuseSpec",
+    "PrefixSpec",
+    "BranchSpec",
+    "IgnoreSpec",
+    "ReservedSpec",
+    "IncomingSpec",
+    "CheckoutSpec",
+    "CheckoutPermission",
+)
 THEOREMS = (
     "phase_codes",
     "batch_spec",
@@ -38,13 +51,7 @@ THEOREMS = (
     "direct_diagnostic",
     "width_spec",
     "character_spec",
-    "resume_spec",
-    "edit_spec",
-    "inspect_spec",
-    "reuse_spec",
-    "prefix_spec",
     "prefix_scan",
-    "branch_spec",
     "recovery_spec",
     "remove_permission",
     "prune_permission",
@@ -53,11 +60,6 @@ THEOREMS = (
     "advance_spec",
     "validation_required",
     "receipt_step_spec",
-    "ignore_spec",
-    "reserved_spec",
-    "incoming_spec",
-    "checkout_spec",
-    "checkout_permission",
 )
 
 
@@ -80,26 +82,34 @@ def qualification_revision(root: Path) -> str:
     return head
 
 
-def audit(gallina: str) -> None:
+def audit(gallina: str, properties: str) -> None:
     """Replay the actual translation and independently specified postconditions in Rocq."""
     ledger = import_module("toolchain.solver_ledger")
     rocq = import_module("toolchain.rocq_cache")
-    proof = (ROOT / "holdfast" / "JournalProofs.v").read_bytes()
-    for unit in (gallina, proof.decode("utf-8")):
+    proof = (ROOT / "tests" / "proofs" / "JournalProofs.v").read_bytes()
+    for unit in (gallina, properties, proof.decode("utf-8")):
         ledger.check_kernel_profile(unit)
         if ledger.ledger(unit):
             raise ValueError("unexpected solver assumption in the journal proof")
     axioms, _, _ = rocq.verify_gallina_units(
-        [("JournalSource.v", gallina.encode("utf-8")), ("JournalProofs.v", proof)],
-        audit_imports=("JournalProofs",),
-        theorem_refs=[f"JournalProof.{name}" for name in THEOREMS],
+        [
+            ("JournalSource.v", gallina.encode("utf-8")),
+            ("JournalFlags.v", properties.encode("utf-8")),
+            ("JournalProofs.v", proof),
+        ],
+        audit_imports=("JournalProofs", "JournalFlags"),
+        theorem_refs=[
+            *(f"JournalProof.{name}" for name in THEOREMS),
+            *(f"Flags.{name}" for name in PROPERTIES),
+        ],
         module_name="JournalProof",
         prefix="gitfanout-journal-",
         use_cache=False,
     )
     if axioms:
         raise ValueError(f"unexpected assumptions in the journal proof: {axioms}")
-    print(f"Rocq checked {len(THEOREMS)} journal theorems without additional axioms.")
+    count = len(THEOREMS) + len(PROPERTIES)
+    print(f"Rocq checked {count} journal theorems without additional axioms.")
 
 
 def evaluator(
@@ -121,7 +131,13 @@ def evaluator(
         raise ValueError("a different HoldFast toolchain is loaded")
 
     if prove:
-        audit(pure.translate(source).gallina)
+        hosted = import_module("toolchain.hosted")
+        predicates = (ROOT / "tests" / "proofs" / "JournalProperties.hf").read_bytes()
+        checked = pure.check_source(source + b"\n" + predicates)
+        properties = hosted.boolean_proofs(
+            checked, PROPERTIES, source_unit="JournalSource", proof_module="Flags"
+        )
+        audit(checked.translation.gallina, properties)
 
     @cache
     def resolve(name: str) -> int:
@@ -380,7 +396,7 @@ def audit_scanner(root: Path, module: str, operation: str) -> None:
     lowering = import_module("toolchain.sync_lowering")
     ledger = import_module("toolchain.solver_ledger")
     rocq = import_module("toolchain.rocq_cache")
-    source = (ROOT / f"holdfast/{module}.hf").read_bytes()
+    source = (ROOT / f"src/holdfast/{module}.hf").read_bytes()
     parser = lowering.holdfast_parser
     with parser.cached_build(root) as compiled:
         parsed = parser.parse_source(compiled, source, surface=True)
@@ -590,7 +606,7 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
-        source = (ROOT / "holdfast" / "Journal.hf").read_bytes()
+        source = (ROOT / "src" / "holdfast" / "Journal.hf").read_bytes()
         root = args.holdfast_root.resolve()
         revision = qualification_revision(root) if args.qualify else None
         native: dict[bytes, bool] | None = {} if args.native or args.qualify else None

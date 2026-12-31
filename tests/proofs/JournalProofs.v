@@ -85,36 +85,6 @@ Theorem batch_shape : forall phase delegated agreed w r k w' r' k',
    f_BatchCode phase delegated agreed w' r' k' = 0).
 Proof. intros. rewrite !batch_code_spec, !batch_spec. tauto. Qed.
 
-Theorem resume_spec : forall done same,
-  f_CanResume done same = true <-> done = true \/ same = true.
-Proof. destruct done, same; cbn; intuition discriminate. Qed.
-
-Theorem edit_spec : forall paths message nonblank,
-  f_CanEdit paths message nonblank = true <->
-  (paths = false /\ message = false) \/
-  (paths = true /\ message = true /\ nonblank = true).
-Proof. destruct paths, message, nonblank; cbn; intuition discriminate. Qed.
-
-Theorem inspect_spec : forall retiring paths message,
-  f_InspectHead retiring paths message = true <->
-  retiring = true /\ paths = false /\ message = false.
-Proof. destruct retiring, paths, message; cbn; intuition discriminate. Qed.
-
-Theorem reuse_spec : forall retiring paths message same current,
-  f_CanReuse retiring paths message same current = true <->
-  retiring = true /\ paths = false /\ message = false /\ same = true /\ current = true.
-Proof.
-  intros. change (f_CanReuse retiring paths message same current)
-    with (f_InspectHead retiring paths message && same && current).
-  rewrite !andb_true_iff, inspect_spec. tauto.
-Qed.
-
-Theorem prefix_spec : forall blocked occupied below last,
-  f_PrefixCode blocked occupied below last =
-    if andb occupied last then 1
-    else if orb blocked (orb occupied (andb last below)) then 2 else 0.
-Proof. destruct blocked, occupied, below, last; reflexivity. Qed.
-
 (* Fold the transition over a path of arbitrary depth. Ancestors each
    have a following component. The final node can have descendants too. *)
 Fixpoint scan (ancestors : list bool) (blocked occupied below : bool) : nat :=
@@ -134,13 +104,6 @@ Proof.
   - cbn [scan existsb]. rewrite IH.
     destruct blocked, a, occupied, below; reflexivity.
 Qed.
-
-Theorem branch_spec : forall removing found same current,
-  f_BranchCode removing found same current =
-    if found then
-      if same then (if orb removing current then 1 else 2) else 4
-    else if removing then 3 else 0.
-Proof. destruct removing, found, same, current; reflexivity. Qed.
 
 Theorem recovery_spec : forall phase present branch,
   f_RecoveryCode phase present branch =
@@ -234,46 +197,6 @@ Theorem receipt_step_spec : forall phase event,
     | _, _ => 0
     end.
 Proof. intros [|[|[|[|[|n]]]]] [|[|[|[|m]]]]; reflexivity. Qed.
-
-Theorem ignore_spec : forall source inside same below negated,
-  f_AllowIgnore source inside same below negated = true <->
-  source = true /\ inside = true /\ same = false /\ below = true /\ negated = false.
-Proof.
-  destruct source, inside, same, below, negated; cbn; intuition discriminate.
-Qed.
-
-Theorem reserved_spec : forall workers output top journal,
-  f_ReservedPath workers output top journal = true <->
-  workers = true \/ (output = true /\ top = true) \/ (output = true /\ journal = true).
-Proof.
-  destruct workers, output, top, journal; cbn; intuition discriminate.
-Qed.
-
-Theorem incoming_spec : forall merged based single,
-  f_IncomingCode merged based single =
-    if merged then 0 else if andb single (negb based) then 2 else 1.
-Proof. destruct merged, based, single; reflexivity. Qed.
-
-Theorem checkout_spec : forall local stable expected base exact,
-  f_CheckoutCode local stable expected base exact =
-    if local then
-      if stable then
-        if expected then
-          if base then 0 else if exact then 5 else 4
-        else 3
-      else 2
-    else 1.
-Proof. destruct local, stable, expected, base, exact; reflexivity. Qed.
-
-Theorem checkout_permission : forall local stable expected base exact ancestor,
-  let code := f_CheckoutCode local stable expected base exact in
-  code = 0 \/ (code = 4 /\ ancestor = true) <->
-  local = true /\ stable = true /\ expected = true /\
-  (base = true \/ (exact = false /\ ancestor = true)).
-Proof.
-  intros local stable expected base exact ancestor. rewrite checkout_spec.
-  destruct local, stable, expected, base, exact, ancestor; cbn; intuition discriminate.
-Qed.
 
 Theorem width_spec : forall oid n, f_NameWidth oid n = true <->
   if oid then n = 40 \/ n = 64 else 1 <= n <= 80.
