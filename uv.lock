@@ -18,7 +18,7 @@ dev = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "markguard", git = "https://github.com/symbiogenesis/MarkGuard.git?rev=ca84a04ae3733acccaefda20fc3508fc89daf61d" },
+    { name = "markguard", git = "https://github.com/symbiogenesis/MarkGuard.git?rev=a21c1ed22b4ec65e224d36b61ae0b0dda964a936" },
     { name = "ruff", specifier = ">=0.17.8" },
     { name = "ty", specifier = ">=1.5.0" },
 ]
@@ -26,7 +26,7 @@ dev = [
 [[package]]
 name = "markguard"
 version = "0.1.0"
-source = { git = "https://github.com/symbiogenesis/MarkGuard.git?rev=ca84a04ae3733acccaefda20fc3508fc89daf61d#ca84a04ae3733acccaefda20fc3508fc89daf61d" }
+source = { git = "https://github.com/symbiogenesis/MarkGuard.git?rev=a21c1ed22b4ec65e224d36b61ae0b0dda964a936#a21c1ed22b4ec65e224d36b61ae0b0dda964a936" }
 
 [[package]]
 name = "ruff"
