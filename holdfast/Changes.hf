@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: Apache-2.0
+module Changes;
+
+// Compare a candidate header to one fixed-width ID in the sorted tip table.
+// Only equal full IDs move the boundary between workers.
+private usize Compare(in Span<byte> stream, usize pos, in Span<byte> tips,
+                      usize offset, usize width)
+    ~> reads(stream, tips)
+{
+    foreach (let i in 0usize..width)
+    {
+        let here = pos.SaturatingAdd(i);
+        let there = offset.SaturatingAdd(i);
+        if (!stream.CanRead || here >= stream.Length || !tips.CanRead || there >= tips.Length)
+        {
+            return 3usize;
+        }
+        if (stream[here] < tips[there]) { return 1usize; }
+        if (stream[here] > tips[there]) { return 2usize; }
+    }
+    return 0usize;
+}
+
+// At most 32 bisections for the admitted byte counts. Count is the
+// sentinel for an ordinary path, including one as long as an object ID.
+private usize Header(in Span<byte> stream, usize pos, in Span<byte> tips,
+                     usize count, usize width)
+    ~> reads(stream, tips)
+{
+    var usize low = 0usize;
+    var usize high = count;
+    foreach (let i in 0usize..32usize)
+    {
+        if (low >= high) { return count; }
+        let mid = low.SaturatingAdd(high.SaturatingSub(low).ShiftRight(1usize));
+        let order = Compare(in stream, pos, in tips, mid.SaturatingMul(width), width);
+        if (order == 0usize) { return mid; }
+        if (order == 1usize) { high = mid; }
+        else { low = mid.SaturatingAdd(1usize); }
+    }
+    return count;
+}
+
+private u8 ByteAt(in Span<byte> stream, usize pos)
+    ~> reads(stream)
+{
+    if (stream.CanRead && pos < stream.Length) { return stream[pos]; }
+    return 0u8;
+}
+
+// Match one case-folded prefix ending at a component boundary. Long s and
+// Kelvin sign are the only non-ASCII scalars that fold to a substring of
+// these names. Invalid UTF-8 bytes cannot match a literal.
+private bool Match(in Span<byte> stream, usize start, usize end, in Span<byte> names,
+                   usize offset, usize size, bool exact)
+    ~> reads(stream, names)
+{
+    var usize cursor = start;
+    foreach (let i in 0usize..size)
+    {
+        if (cursor >= end) { return false; }
+        let current = ByteAt(in stream, cursor);
+        let expected = ByteAt(in names, offset.SaturatingAdd(i));
+        cursor = cursor.SaturatingAdd(1usize);
+        if (current == 197u8 && expected == 115u8 && ByteAt(in stream, cursor) == 191u8)
+        {
+            cursor = cursor.SaturatingAdd(1usize);
+        }
+        else if (current == 226u8 && expected == 107u8 && ByteAt(in stream, cursor) == 132u8 &&
+                 ByteAt(in stream, cursor.SaturatingAdd(1usize)) == 170u8)
+        {
+            cursor = cursor.SaturatingAdd(2usize);
+        }
+        else
+        {
+            let letter = current >= 65u8 && current <= 90u8;
+            let folded = if (letter) current | 32u8 else current;
+            if (folded != expected) { return false; }
+        }
+    }
+    return cursor == end || (!exact && cursor < end && ByteAt(in stream, cursor) == 47u8);
+}
+
+// The three literals are packed as .worktrees, out, out/fanout.
+// A file replacing out itself is protected, other children of out are free.
+private bool Reserved(in Span<byte> stream, usize start, usize end, in Span<byte> names)
+    ~> reads(stream, names)
+{
+    if (ByteAt(in stream, start) == 46u8)
+    {
+        return Match(in stream, start, end, in names, 0usize, 10usize, false);
+    }
+    if (end.SaturatingSub(start) == 3usize)
+    {
+        return Match(in stream, start, end, in names, 10usize, 3usize, true);
+    }
+    return Match(in stream, start, end, in names, 13usize, 10usize, false);
+}
+
+private u8 Low(usize n)
+{
+    match (u8.TryFrom(n & 0xffusize))
+    {
+        Ok(b) => { return b; },
+        Err(_) => { return 0u8; }
+    }
+}
+
+private Unit Record(ref Span<byte> data, usize offset, usize start, usize end)
+    ~> writes(data)
+{
+    if (!data.CanRead || !data.CanWrite || offset > 4294967295usize ||
+        offset + 8usize > data.Length) { return (); }
+    var row = data.Slice(offset, 8usize);
+    foreach (let i in 0usize..4usize)
+    {
+        row[i] = Low(start.ShiftRight(i * 8usize));
+        row[i + 4usize] = Low(end.ShiftRight(i * 8usize));
+    }
+}
+
+private usize Entry(in Span<byte> stream, in Span<byte> tips, in Span<byte> names,
+                    usize count, usize width, usize start, usize end)
+    ~> reads(stream, tips, names)
+{
+    let length = end.SaturatingSub(start);
+    if (length == width)
+    {
+        let id = Header(in stream, start, in tips, count, width);
+        if (id < count) { return id; }
+    }
+    if (length > 0usize && Reserved(in stream, start, end, in names)) { return count; }
+    return count.SaturatingAdd(1usize);
+}
+
+// Store the first protected span for each ID in the corresponding row.
+private Unit Mark(ref Span<byte> data, usize id)
+    ~> writes(data)
+{
+    if (data.CanWrite && id < data.Length && ByteAt(in data, id) == 0u8)
+    {
+        data[id] = 1u8;
+    }
+    return ();
+}
+
+private Unit Remember(ref Span<byte> data, usize tip, usize count, usize start, usize end)
+    ~> writes(data)
+{
+    if (data.CanWrite && tip < data.Length && ByteAt(in data, tip) == 1u8)
+    {
+        let offset = count.SaturatingAdd(tip.SaturatingMul(8usize));
+        Record(ref data, offset, start, end);
+        data[tip] = 2u8;
+    }
+    return ();
+}
+
+private bool AllSeen(in Span<byte> data, usize count)
+    ~> reads(data)
+{
+    foreach (let i in 0usize..count)
+    {
+        if (ByteAt(in data, i) == 0u8) { return false; }
+    }
+    return true;
+}
+
+private usize FieldEnd(in Span<byte> stream, usize cursor)
+    ~> reads(stream)
+{
+    foreach (let i in cursor..stream.Length)
+    {
+        if (ByteAt(in stream, i) == 0u8) { return i; }
+    }
+    return stream.Length;
+}
+
+private usize Get(in Span<byte> data, usize pos)
+    ~> reads(data)
+{
+    var usize word = 0usize;
+    foreach (let i in 0usize..4usize)
+    {
+        let byte = ByteAt(in data, pos.SaturatingAdd(i));
+        word = word | usize.From(byte).ShiftLeft(i * 8usize);
+    }
+    return word;
+}
+
+private Unit Put(ref Span<byte> data, usize pos, usize value)
+    ~> writes(data)
+{
+    foreach (let i in 0usize..4usize)
+    {
+        let j = pos.SaturatingAdd(i);
+        if (data.CanWrite && j < data.Length)
+        {
+            data[j] = Low(value.ShiftRight(i * 8usize));
+        }
+    }
+}
+
+private usize Step(ref Span<byte> data, in Span<byte> stream, in Span<byte> tips,
+                   in Span<byte> names, usize width, usize count, usize cursor)
+    ~> writes(data), reads(stream, tips, names)
+{
+    let state = count.SaturatingMul(9usize);
+    let end = FieldEnd(in stream, cursor);
+    let id = Entry(in stream, in tips, in names, count, width, cursor, end);
+    if (id < count)
+    {
+        Mark(ref data, id);
+        Put(ref data, state, id.SaturatingAdd(1usize));
+    }
+    else if (id == count)
+    {
+        let tip = Get(in data, state);
+        if (tip == 0usize || tip > count) { return 0usize; }
+        Remember(ref data, tip.SaturatingSub(1usize), count, cursor, end);
+    }
+    if (end == stream.Length && !AllSeen(in data, count)) { return 0usize; }
+    return end.SaturatingAdd(1usize);
+}
+
+// A byte per tip records unseen, seen or reported. The caller zeroes all
+// bytes before the first call. The last four bytes store the one-based
+// index of the last header. Return the next position, one past the end
+// after complete coverage, or zero if any comparison cannot be trusted.
+public usize Scan(ref Span<byte> data, in Span<byte> stream, in Span<byte> tips,
+                  in Span<byte> names, usize width, usize cursor)
+    ~> writes(data), reads(stream, tips, names)
+{
+    if (!data.CanRead || !data.CanWrite || !stream.CanRead || !tips.CanRead ||
+        !names.CanRead || names.Length != 23usize || stream.Length > 4294967295usize ||
+        tips.Length > 4294967295usize || (width != 40usize && width != 64usize) ||
+        cursor > stream.Length)
+    {
+        return 0usize;
+    }
+    if (width == 0usize) { return 0usize; }
+    let count = tips.Length / width;
+    let state = count.SaturatingMul(9usize);
+    if (count == 0usize || tips.Length % width != 0usize ||
+        data.Length < state.SaturatingAdd(4usize)) { return 0usize; }
+    return Step(ref data, in stream, in tips, in names, width, count, cursor);
+}

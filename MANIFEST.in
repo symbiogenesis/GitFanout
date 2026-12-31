@@ -5,6 +5,7 @@ include scripts/check_holdfast.py
 include scripts/holdfast-revision
 include holdfast/Journal.hf
 include holdfast/Branches.hf
+include holdfast/Changes.hf
 include holdfast/JournalProofs.v
 include holdfast/JournalDriver.c
 include scripts/native_journal.py

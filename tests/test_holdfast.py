@@ -3,6 +3,7 @@
 
 import hashlib
 import re
+import struct
 import tempfile
 import unittest
 from itertools import product
@@ -214,6 +215,7 @@ class QualificationTests(unittest.TestCase):
             patch.object(replay, "qualify_changes"),
             patch.object(replay, "qualify_recovery"),
             patch.object(replay, "qualify_branches"),
+            patch.object(replay, "qualify_diff"),
             patch.object(replay, "samples", return_value=[]),
             patch.object(native_journal, "check", side_effect=ValueError("bad reply")) as native,
             patch("builtins.print") as log,
@@ -397,6 +399,29 @@ class InstalledJournalTests(unittest.TestCase):
             with self.subTest(path=path), patch.object(worktree, "_git", return_value=raw):
                 changes = manager._reserved_changes(replay.ROOT, base, {tip})
                 self.assertEqual(changes, {tip: path} if protected else {})
+
+    def test_holdfast_change_adapter_preserves_header_order_and_one_git_query(self) -> None:
+        self.addCleanup(worktree.configure)
+        tips = ("a" * 40, "b" * 40)
+        raw = f"{tips[1]}\0out\0{tips[0]}\0.worktrees".encode()
+        scan = Mock(return_value=b"\2\2" + struct.pack("<IIII", 86, 96, 41, 44))
+        worktree.configure(scan_changes=scan)
+        with patch.object(worktree, "_git", return_value=raw) as git:
+            changed = manager._reserved_changes(replay.ROOT, "c" * 40, set(tips))
+        self.assertEqual(list(changed.items()), [(tips[1], "out"), (tips[0], ".worktrees")])
+        self.assertEqual(git.call_count, 1)
+        scan.assert_called_once_with(raw, tips)
+
+    def test_change_scan_rejects_missing_or_misframed_rows(self) -> None:
+        tips = ("a" * 40,)
+        raw = tips[0].encode() + b"\0out\0out\0"
+        self.assertEqual(manager._change_rows(raw, tips, b"\1" + bytes(8)), {})
+        for frame in (b"", bytes(9), b"\3" + bytes(8), bytes(10)):
+            with self.assertRaises(manager.FanoutError):
+                manager._change_rows(raw, tips, frame)
+        for start, stop in ((0, 40), (41, 41), (41, 50), (42, 44), (41, 43), (41, 48)):
+            with self.subTest(start=start, stop=stop), self.assertRaises(manager.FanoutError):
+                manager._change_rows(raw, tips, b"\2" + struct.pack("<II", start, stop))
 
     def test_batch_steps_refuse_unvalidated_or_incomplete_closure(self) -> None:
         class Project(manager.Manager[manager.Batch]):
