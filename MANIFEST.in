@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 include scripts/sync.py
-include docs/worktree-tools.md
+include docs/*.md
 include scripts/check_holdfast.py
 include scripts/holdfast-revision
 include src/holdfast/Journal.hf
