@@ -9,7 +9,7 @@ import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from typing import Never
+from typing import Literal, Never
 
 from . import _journal, worktree
 from .atomic import read_json, write_json
@@ -443,6 +443,19 @@ def _receipt(path: Path, record: LaneRecord, revision: str) -> dict[str, object]
     return loaded
 
 
+def _advance(
+    path: Path, receipt: dict[str, object], event: Literal["BeginRemoval", "EndRemoval", "Finalize"]
+) -> None:
+    phase = receipt.get("phase")
+    if not isinstance(phase, str) or phase not in _journal.NEXT_RECEIPT:
+        raise RetirementError("invalid retirement receipt phase")
+    code = _journal.NEXT_RECEIPT[phase][_journal.RECEIPT_EVENTS[event]]
+    if code == "0":
+        raise RetirementError(f"invalid retirement transition from {phase} on {event}")
+    receipt["phase"] = _journal.RECEIPTS[int(code)]
+    _write(path, receipt)
+
+
 def _phase_row(phase: object) -> str:
     if not isinstance(phase, str) or phase not in _journal.RECOVERY:
         raise RetirementError("invalid retirement receipt phase")
@@ -532,18 +545,16 @@ def retire(root: Path, record: LaneRecord, revision: str, archive_root: Path) ->
         if not _check_identity(root, record, revision, records=fresh):
             raise RetirementError("worker disappeared during retention")
         _branch_safe(root, record, revision, removing=True, records=fresh)
-        receipt["phase"] = "removing"
-        _write(receipt_path, receipt)
+        _advance(receipt_path, receipt, "BeginRemoval")
         # Git's removal check permits ignored paths. A late writer must keep its outputs.
         if _git(Path(record.path), "ls-files", "--others", "--ignored", "--exclude-standard", "-z"):
             raise RetirementError("new ignored outputs appeared during retention")
         _git(root, "worktree", "remove", "--", record.path)
-        receipt["phase"] = "removed"
-        _write(receipt_path, receipt)
+        _advance(receipt_path, receipt, "EndRemoval")
     if prune and record.branch is not None and _branch_safe(root, record, revision, removing=False):
         _git(root, "branch", "-d", "--", record.branch)
-    receipt.update({"phase": "complete", "revision": revision})
-    _write(receipt_path, receipt)
+    receipt["revision"] = revision
+    _advance(receipt_path, receipt, "Finalize")
     return {
         "status": "retired",
         "path": record.path,

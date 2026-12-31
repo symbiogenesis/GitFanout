@@ -96,6 +96,32 @@ def table(source: bytes) -> bytes:
         )
         lines.append(f'    "{name}": "{row}",')
     lines.append("}")
+    phases = (*PHASES.values(), "Legacy")
+    actions = "".join(
+        code(f"Dispatch({phase}, {finish})", 3) for phase, finish in product(phases, flags)
+    )
+    lines.extend([f'ACTIONS = "{actions}"', 'STATES = ("", *PHASES)', "NEXT = {"])
+    for event in ("Merged", "Joined", "Validated", "Recorded", "Settled"):
+        row = "".join(
+            code(f"Advance({phase}, {event}, {same}, {full})", len(PHASES))
+            for phase, same, full in product(phases, flags, flags)
+        )
+        lines.append(f'    "{event}": "{row}",')
+    events = ("BeginRemoval", "EndRemoval", "Finalize")
+    lines.extend(
+        [
+            "}",
+            'RECEIPTS = ("", *RECOVERY)',
+            "RECEIPT_EVENTS = {"
+            + ", ".join(f'"{name}": {i}' for i, name in enumerate(events))
+            + "}",
+            "NEXT_RECEIPT = {",
+        ]
+    )
+    for name, phase in RECEIPTS.items():
+        row = "".join(code(f"AdvanceReceipt({phase}, {event})", len(RECEIPTS)) for event in events)
+        lines.append(f'    "{name}": "{row}",')
+    lines.append("}")
     return "\n".join([*lines, ""]).encode("ascii")
 
 

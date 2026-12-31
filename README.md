@@ -161,8 +161,8 @@ arguments with `finish`. Coordinate with other integrators before editing
 ## HoldFast journal decisions
 
 [Journal.hf](holdfast/Journal.hf) owns the decisions for branch namespace
-collisions, journal validation, resume, paired edit options and retirement
-recovery. The [generator](scripts/generate_journal.py)
+collisions, journal validation, resume, paired edit options, batch progression
+and retirement recovery. The [generator](scripts/generate_journal.py)
 evaluates HoldFast for each decision class and writes
 [the installed data](src/gitfanout/_journal.py). The module contains
 constants only. It ships in the standard Python package and in the same
@@ -215,6 +215,14 @@ Only an interrupted retirement with no explicit edits probes the current
 revision for reuse. Both saved revisions must match it. The manager still
 checks cleanliness before proceeding.
 
+The same data directs `integrate` and `finish` and selects the next durable
+phase after each merge, validation and worker result. A resumed retirement
+can repeat validation. Completion needs matching revisions and a result
+for every worker. A completed batch permits only verification. Each
+retirement receipt must pass through `removing` before it can record the
+removal. A retry that finds the checkout gone can finish directly from
+`removing`.
+
 During [retirement](src/gitfanout/retire.py), HoldFast selects the branch
 ancestry check and the permitted operations from the receipt phase and
 worker and branch presence. A `removing` receipt can describe either side
@@ -265,7 +273,8 @@ python3 -B scripts/check_holdfast.py --holdfast-root HOLDFAST --qualify
 This command regenerates the data in memory and rejects any byte difference.
 It compares every installed cell with compiled HoldFast, including resume,
 edit pairing, delegated revision checks, historical phases, branch
-namespace transitions, ancestry checks and receipt recovery.
+namespace transitions, ancestry checks, batch and receipt transitions and
+receipt recovery.
 It also requires the proof audit and the
 [native replay](#run-the-journal-decisions-natively). It prints SHA-256
 digests of the original source, the represented HoldFast source and the
@@ -284,9 +293,9 @@ verdicts independently of both the Python reader and the HoldFast rules.
 - Two temporary variants each drop one revision guard. Each must compile
   and accept a case the original rejects in both the evaluator and the
   native driver. Separate variants must expose a missing descendant
-  check, a changed branch tip and a recreated worktree. An oversized
-  argument, changed receipt hashes and
-  shortened, extended or altered replies must all be refused.
+  check, a changed branch tip, a recreated worktree, premature completion
+  and a skipped removal receipt. The check also rejects oversized arguments,
+  changed receipt hashes and shortened, extended or altered replies.
 
 Qualification covers these decision classes and controls. It cannot establish
 correct translation or native execution for every possible input, or
@@ -344,6 +353,11 @@ edit theorems characterize every combination of the supplied flags.
 - Given distinct worker paths and an accurate test for result-key membership,
   acceptance at completion implies that workers and result keys have exactly
   the same members.
+
+The transition proofs characterize each dispatch and durable update. For
+any sequence of batch events starting in an early phase, reaching retirement
+or completion requires a validation event with matching revisions. These
+statements assume the host reports the corresponding operations accurately.
 
 The branch proofs characterize the transition over any number of
 ancestor components and specify when Git must check ancestry again.

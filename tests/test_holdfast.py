@@ -265,6 +265,80 @@ class InstalledJournalTests(unittest.TestCase):
             with self.assertRaisesRegex(manager.FanoutError, "supplied together"):
                 manager._check_edits(paths, message)
 
+    def test_batch_steps_refuse_unvalidated_or_incomplete_closure(self) -> None:
+        class Project(manager.Manager[manager.Batch]):
+            legacy_statuses = frozenset({"published"})
+
+        project = Project()
+        _, _, sample = next(journal_cases.mixed_journals(replay.ROOT))
+        state = project._validated(sample, replay.SAMPLE, replay.ROOT)
+        phases = ("initialized", "integrating", "integrated", "retiring", "complete", "published")
+        self.assertEqual(len(_journal.ACTIONS), 2 * len(phases))
+        events = ("Merged", "Joined", "Validated", "Recorded", "Settled")
+        self.assertEqual(tuple(_journal.NEXT), events)
+        early = {"initialized", "integrating", "integrated", "published"}
+        for status in phases:
+            index = 2 * project._phase(status)
+            actions = {"retiring": "02", "complete": "03"}.get(status, "11")
+            self.assertEqual(_journal.ACTIONS[index : index + 2], actions)
+        with self.assertRaisesRegex(manager.FanoutError, "invalid batch status"):
+            project._phase("unknown")
+
+        for phase, event, agree, full in product(phases, events, (False, True), (False, True)):
+            expected = None
+            if phase in early:
+                expected = {"Merged": "integrating", "Joined": "integrated"}.get(event)
+            if event == "Validated" and phase in {"integrated", "retiring"} and agree:
+                expected = "retiring"
+            if phase == "retiring" and agree:
+                if event == "Recorded":
+                    expected = "retiring"
+                if event == "Settled" and full:
+                    expected = "complete"
+            case: manager.Batch = {
+                **state,
+                "status": phase,
+                "validated_revision": state["base"] if not agree else state.get("revision", ""),
+                "retired": state["retired"] if full else {},
+            }
+            with (
+                self.subTest(phase=phase, event=event, agree=agree, full=full),
+                patch.object(manager, "_save") as save,
+            ):
+                if expected is None:
+                    with self.assertRaisesRegex(manager.FanoutError, "invalid batch transition"):
+                        project._advance(case, replay.SAMPLE, event)
+                    self.assertEqual(case["status"], phase)
+                    save.assert_not_called()
+                else:
+                    project._advance(case, replay.SAMPLE, event)
+                    self.assertEqual(case["status"], expected)
+                    save.assert_called_once_with(replay.SAMPLE, case)
+
+    def test_receipt_steps_cannot_skip_the_durable_removing_write(self) -> None:
+        legal = {
+            ("prepared", "BeginRemoval"): "removing",
+            ("removing", "BeginRemoval"): "removing",
+            ("removing", "EndRemoval"): "removed",
+            ("removing", "Finalize"): "complete",
+            ("removed", "Finalize"): "complete",
+            ("complete", "Finalize"): "complete",
+        }
+        phases = ("prepared", "removing", "removed", "complete", "unknown")
+        for phase, event in product(phases, ("BeginRemoval", "EndRemoval", "Finalize")):
+            receipt: dict[str, object] = {"phase": phase}
+            with self.subTest(phase=phase, event=event), patch.object(retire, "_write") as write:
+                expected = legal.get((phase, event))
+                if expected is None:
+                    with self.assertRaises(retire.RetirementError):
+                        retire._advance(replay.SAMPLE, receipt, event)
+                    self.assertEqual(receipt["phase"], phase)
+                    write.assert_not_called()
+                else:
+                    retire._advance(replay.SAMPLE, receipt, event)
+                    self.assertEqual(receipt["phase"], expected)
+                    write.assert_called_once_with(replay.SAMPLE, receipt)
+
     def test_recovery_permits_only_remaining_receipted_operations(self) -> None:
         phases = ("prepared", "removing", "removed", "complete")
         self.assertEqual(tuple(_journal.RECOVERY), phases)

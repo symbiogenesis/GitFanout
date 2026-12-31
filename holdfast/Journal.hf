@@ -146,3 +146,70 @@ public Nat RecoveryCode(Nat phase, bool present, bool branch)
         }
     }
 }
+
+// Only an explicit finish can resume retirement or inspect a completed batch.
+// 0 refuse, 1 merge, 2 resume retirement, 3 verify completed revision.
+public Nat Dispatch(Nat phase, bool finishing)
+{
+    let current = CanonicalPhase(phase);
+    if (current >= Initialized && current <= Integrated) { return 1; }
+    else
+    {
+        if (finishing && current == Retiring) { return 2; }
+        else
+        {
+            if (finishing && current == Complete) { return 3; }
+            else { return 0; }
+        }
+    }
+}
+
+public const Nat Merged = 1;
+public const Nat Joined = 2;
+public const Nat Validated = 3;
+public const Nat Recorded = 4;
+public const Nat Settled = 5;
+
+// Advance the durable batch only after the host reports the corresponding
+// effect. Validation can be repeated on an interrupted retirement. Recording
+// the last result and finishing are separate writes, even for a retry.
+public Nat Advance(Nat phase, Nat event, bool agreed, bool full)
+{
+    let merging = Dispatch(phase, false) == 1;
+    if (event == Merged && merging) { return Integrating; }
+    else
+    {
+        if (event == Joined && merging) { return Integrated; }
+        else
+        {
+            let validated = event == Validated && (phase == Integrated || phase == Retiring);
+            let recorded = event == Recorded && phase == Retiring;
+            if (agreed && (validated || recorded)) { return Retiring; }
+            else
+            {
+                if (phase == Retiring && event == Settled && agreed && full) { return Complete; }
+                else { return 0; }
+            }
+        }
+    }
+}
+
+public const Nat BeginRemoval = 1;
+public const Nat EndRemoval = 2;
+public const Nat Finalize = 3;
+
+// A retry may find a durable Removing receipt after Git has removed the
+// checkout. RecoveryCode establishes absence before that retry can finalize.
+public Nat AdvanceReceipt(Nat phase, Nat event)
+{
+    if (event == BeginRemoval && (phase == Prepared || phase == Removing)) { return Removing; }
+    else
+    {
+        if (event == EndRemoval && phase == Removing) { return Removed; }
+        else
+        {
+            if (event == Finalize && phase >= Removing && phase <= Finished) { return Finished; }
+            else { return 0; }
+        }
+    }
+}

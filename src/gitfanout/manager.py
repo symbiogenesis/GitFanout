@@ -426,6 +426,27 @@ class Manager[B: Batch]:
     def _load(self, path: Path, root: Path) -> B:
         return self._validated(read_json(path), path, root)
 
+    def _phase(self, status: object) -> int:
+        if not isinstance(status, str) or status not in _STATUSES | self.legacy_statuses:
+            raise FanoutError("invalid batch status")
+        return _journal.PHASES.get(status, _journal.LEGACY)
+
+    def _advance(
+        self,
+        state: B,
+        path: Path,
+        event: Literal["Merged", "Joined", "Validated", "Recorded", "Settled"],
+    ) -> None:
+        """Commit the next HoldFast phase only after the corresponding operation succeeded."""
+        phase = self._phase(state["status"])
+        same = "revision" in state and state["revision"] == state.get("validated_revision")
+        full = len(state["lanes"]) == len(state["retired"])
+        code = _journal.NEXT[event][4 * phase + 2 * same + full]
+        if code == "0":
+            raise FanoutError(f"invalid batch transition from {state['status']} on {event}")
+        state["status"] = _journal.STATES[int(code)]
+        _save(path, state)
+
     def _validated(self, value: dict[str, object], path: Path, root: Path) -> B:
         """Check new and persisted batches at the same boundary before use."""
         if type(value.get("version")) is not int or value["version"] != 1:
@@ -438,13 +459,10 @@ class Manager[B: Batch]:
             raise FanoutError("invalid local base")
         if value.get("branch") != "main":
             raise FanoutError("invalid batch branch")
-        status = value.get("status")
-        if not isinstance(status, str) or status not in _STATUSES | self.legacy_statuses:
-            raise FanoutError("invalid batch status")
+        phase = self._phase(value.get("status"))
         for key in ("revision", "validated_revision"):
             if key in value and not worktree.is_commit_id(value[key]):
                 raise ValueError(f"invalid local {key}")
-        phase = _journal.PHASES.get(status, _journal.LEGACY)
         agreed = "revision" in value and value["revision"] == value.get("validated_revision")
         column = 4 * phase + 2 * (self.policy != "gitfanout") + agreed
         # Check revision errors before the optional lists, even for a malformed journal.
@@ -500,7 +518,7 @@ class Manager[B: Batch]:
 
     def integrate(self, root: Path, state: B, path: Path) -> None:
         head = _checkout(root, state)
-        if state["status"] in {"retiring", "complete"}:
+        if _journal.ACTIONS[2 * self._phase(state["status"])] != "1":
             raise ValueError("batch already integrated, use finish to resume")
         lanes = [retire.validate_record(raw) for raw in state["lanes"]]
         # A resumed batch may predate the path check or have a different main tip.
@@ -524,10 +542,8 @@ class Manager[B: Batch]:
                     f"{err}\nRun git status on main. Resolve and commit any conflicts."
                 ) from err
             if index + 1 < len(lanes):
-                state["status"] = "integrating"
-                _save(path, state)
-        state["status"] = "integrated"
-        _save(path, state)
+                self._advance(state, path, "Merged")
+        self._advance(state, path, "Joined")
 
     def _prepare(
         self, root: Path, paths: list[str], message: str | None, *, require_clean: bool = True
@@ -574,11 +590,14 @@ class Manager[B: Batch]:
 
     def finish(self, root: Path, state: B, path: Path, args: BatchArgs) -> bool:
         _check_edits(args.path, args.message)
-        if state["status"] in {"complete", "retiring"}:
+        action = _journal.ACTIONS[2 * self._phase(state["status"]) + 1]
+        if action == "1":
+            self.integrate(root, state, path)
+        elif action in ("2", "3"):
             _checkout(root, state)
         else:
-            self.integrate(root, state, path)
-        if state["status"] == "complete":
+            raise FanoutError("invalid batch action")
+        if action == "3":
             head = _clean(root)
             revision = self.completed_revision(state)
             if revision != head:
@@ -589,8 +608,7 @@ class Manager[B: Batch]:
         state["changed_paths"] = _changed_paths(root, state["base"], revision)
         state["validated_revision"] = revision
         state["revision"] = revision
-        state["status"] = "retiring"
-        _save(path, state)
+        self._advance(state, path, "Validated")
         for index, raw in enumerate(state["lanes"]):
             if index > 0:
                 _settled(root, state, revision)
@@ -603,11 +621,10 @@ class Manager[B: Batch]:
                     revision,
                     path.parent / "retained",
                 )
-                _save(path, state)
+                self._advance(state, path, "Recorded")
         if state["lanes"]:
             _settled(root, state, revision)
-        state["status"] = "complete"
-        _save(path, state)
+        self._advance(state, path, "Settled")
         return True
 
     def complete(self, root: Path, args: BatchArgs, path: Path) -> B:
