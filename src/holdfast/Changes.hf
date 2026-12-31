@@ -166,16 +166,6 @@ private bool AllSeen(in Span<byte> data, usize count)
     return true;
 }
 
-private usize FieldEnd(in Span<byte> stream, usize cursor)
-    ~> reads(stream)
-{
-    foreach (let i in cursor..stream.Length)
-    {
-        if (ByteAt(in stream, i) == 0u8) { return i; }
-    }
-    return stream.Length;
-}
-
 private usize Get(in Span<byte> data, usize pos)
     ~> reads(data)
 {
@@ -201,40 +191,70 @@ private Unit Put(ref Span<byte> data, usize pos, usize value)
     }
 }
 
-private usize Step(ref Span<byte> data, in Span<byte> stream, in Span<byte> tips,
-                   in Span<byte> names, usize width, usize count, usize cursor)
-    ~> writes(data), reads(stream, tips, names)
+private Unit Take(ref Span<byte> data, usize count, usize tip, usize id, usize start, usize end)
+    ~> writes(data)
+    requires data.CanRead && data.CanWrite
 {
-    let state = count.SaturatingMul(9usize);
-    let end = FieldEnd(in stream, cursor);
-    let id = Entry(in stream, in tips, in names, count, width, cursor, end);
-    if (id < count)
-    {
-        Mark(ref data, id);
-        Put(ref data, state, id.SaturatingAdd(1usize));
-    }
-    else if (id == count)
-    {
-        let tip = Get(in data, state);
-        if (tip == 0usize || tip > count) { return 0usize; }
-        Remember(ref data, tip.SaturatingSub(1usize), count, cursor, end);
-    }
-    if (end == stream.Length && !AllSeen(in data, count)) { return 0usize; }
-    return end.SaturatingAdd(1usize);
+    var buffer = data.Slice(0usize, data.Length);
+    if (id < count) { Mark(ref buffer, id); }
+    else if (id == count && tip < count) { Remember(ref buffer, tip, count, start, end); }
+    return ();
 }
 
-// A byte per tip records unseen, seen or reported. The caller zeroes all
-// bytes before the first call. The last four bytes store the one-based
-// index of the last header. Return the next position, one past the end
-// after complete coverage, or zero if any comparison cannot be trusted.
+// The current tip is zero-based. Count means no header has arrived,
+// count + 1 means a protected path preceded the first header. That
+// error is sticky, including when a valid header arrives later.
+private usize Advance(usize tip, usize count, usize id)
+{
+    if (tip > count || (id == count && tip == count)) { return count.SaturatingAdd(1usize); }
+    return if (id < count) id else tip;
+}
+
+private Unit Visit(ref Span<byte> data, in Span<byte> stream, in Span<byte> tips, in Span<byte> names,
+                   usize width, usize count, usize start, usize end)
+    ~> writes(data), reads(stream, tips, names)
+    requires data.CanRead && data.CanWrite
+{
+    let state = count.SaturatingMul(9usize);
+    let raw = Get(in data, state);
+    let tip = if (raw == 0usize) count else raw.SaturatingSub(1usize);
+    let id = Entry(in stream, in tips, in names, count, width, start, end);
+    var frame = data.Slice(0usize, data.Length);
+    Take(ref frame, count, tip, id, start, end);
+    Put(ref frame, state, Advance(tip, count, id).SaturatingAdd(1usize));
+    return ();
+}
+
+private Unit Run(ref Span<byte> data, in Span<byte> stream, in Span<byte> tips,
+                 in Span<byte> names, usize width, usize count, usize limit)
+    ~> writes(data), reads(stream, tips, names)
+{
+    var usize cursor = 0usize;
+    foreach (let i in 0usize..limit)
+    {
+        if (ByteAt(in stream, i) == 0u8)
+        {
+            if (data.CanRead && data.CanWrite)
+            {
+                Visit(ref data, in stream, in tips, in names, width, count, cursor, i);
+            }
+            else { return (); }
+            cursor = i.SaturatingAdd(1usize);
+        }
+    }
+    return ();
+}
+
+// The caller provides a zeroed nine-byte row per tip plus a four-byte
+// current index. ByteAt yields a final delimiter at the stream end, so
+// both terminated and unterminated tails use the same scan.
 public usize Scan(ref Span<byte> data, in Span<byte> stream, in Span<byte> tips,
-                  in Span<byte> names, usize width, usize cursor)
+                  in Span<byte> names, usize width)
     ~> writes(data), reads(stream, tips, names)
 {
     if (!data.CanRead || !data.CanWrite || !stream.CanRead || !tips.CanRead ||
         !names.CanRead || names.Length != 23usize || stream.Length > 4294967295usize ||
-        tips.Length > 4294967295usize || (width != 40usize && width != 64usize) ||
-        cursor > stream.Length)
+        tips.Length > 4294967295usize || (width != 40usize && width != 64usize))
     {
         return 0usize;
     }
@@ -243,5 +263,7 @@ public usize Scan(ref Span<byte> data, in Span<byte> stream, in Span<byte> tips,
     let state = count.SaturatingMul(9usize);
     if (count == 0usize || tips.Length % width != 0usize ||
         data.Length < state.SaturatingAdd(4usize)) { return 0usize; }
-    return Step(ref data, in stream, in tips, in names, width, count, cursor);
+    Run(ref data, in stream, in tips, in names, width, count, stream.Length.SaturatingAdd(1usize));
+    let last = Get(in data, state);
+    return if (last >= 1usize && last <= count && AllSeen(in data, count)) 1usize else 0usize;
 }

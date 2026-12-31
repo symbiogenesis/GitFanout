@@ -60,9 +60,11 @@ class JournalReplayTests(unittest.TestCase):
             patch.object(replay, "import_module", side_effect=[ledger, rocq]),
             self.assertRaisesRegex(ValueError, "unexpected assumptions"),
         ):
-            replay.audit("translated journal")
+            replay.audit("translated journal", "translated properties")
         args, options = rocq.verify_gallina_units.call_args
         self.assertEqual(args[0][0], ("JournalSource.v", b"translated journal"))
+        self.assertEqual(args[0][1], ("JournalFlags.v", b"translated properties"))
+        self.assertIn("Flags.CheckoutPermission", options["theorem_refs"])
         self.assertFalse(options["use_cache"])
         self.assertIn("JournalProof.completed_workers", options["theorem_refs"])
 
@@ -154,7 +156,7 @@ class QualificationTests(unittest.TestCase):
                 native_journal.check_receipt(receipt, machine, lowered)
 
     def test_a_compile_failure_cannot_count_as_a_detected_mutation(self) -> None:
-        source = (replay.ROOT / "holdfast" / "Journal.hf").read_bytes()
+        source = (replay.ROOT / "src" / "holdfast" / "Journal.hf").read_bytes()
         with (
             patch.object(replay, "evaluator", return_value=lambda _: True),
             patch.object(
@@ -232,7 +234,7 @@ class QualificationTests(unittest.TestCase):
 
 class InstalledJournalTests(unittest.TestCase):
     def test_all_installed_cells_against_independent_decisions(self) -> None:
-        source = (replay.ROOT / "holdfast" / "Journal.hf").read_bytes()
+        source = (replay.ROOT / "src" / "holdfast" / "Journal.hf").read_bytes()
         self.assertEqual(_journal.SOURCE_SHA256, hashlib.sha256(source).hexdigest())
         reference = dict(journal_cases.matrix())
         counts = journal_cases.COUNTS

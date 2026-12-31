@@ -160,7 +160,7 @@ arguments with `finish`. Coordinate with other integrators before editing
 
 ## HoldFast journal decisions
 
-[Journal.hf](holdfast/Journal.hf) owns the decisions for branch namespace
+[Journal.hf](src/holdfast/Journal.hf) owns the decisions for branch namespace
 collisions, journal validation, resume, paired edit options, batch progression
 and retirement recovery. The [generator](scripts/generate_journal.py)
 evaluates HoldFast for each decision class and writes
@@ -193,8 +193,8 @@ over a prefix conflict, even when existing names collide after case folding.
 Each accepted proposal reserves its name for the rest of the batch. Planning
 visits only the proposed name's components after indexing the existing refs.
 
-LP64 Linux and WSL can run both the [byte trie](holdfast/Branches.hf) and
-the [merge path scanner](holdfast/Changes.hf) in HoldFast. From the GitFanout
+LP64 Linux and WSL can run both the [byte trie](src/holdfast/Branches.hf) and
+the [merge path scanner](src/holdfast/Changes.hf) in HoldFast. From the GitFanout
 source checkout, with `src` on `PYTHONPATH` and the trusted HoldFast environment
 described below, configure either or both adapters at process startup.
 
@@ -267,7 +267,7 @@ links here, regenerate the journal data, then rerun qualification and
 the [development checks](#development). Keep a checkout of the pinned
 revision available when newer consumer pins land in HoldFast.
 
-Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/4d509bb3060308fb479d4e116a33bc119401b431)
+Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/a7cd49ece2734487e173a14385176514de86bf53)
 with its Python 3.15.3 environment and checked parser set up. The developer
 commands import code from this checkout. Replace `HOLDFAST` with its path.
 After changing the HoldFast rules, run the generator from GitFanout, review
@@ -354,8 +354,11 @@ The [native comparison](scripts/native_journal.py) specializes the
 comparison-only journal predicates to `u32` because HoldFast's C11 lowering
 requires represented integers. It changes the `Nat` type and decimal literals
 in a temporary copy and refuses arguments outside the unsigned 32-bit range.
-It checks the source and C hashes from HoldFast's lowering receipt and builds
-the [driver](holdfast/JournalDriver.c) in the temporary directory.
+It checks both hashes in the lowering receipt. HoldFast generates the
+decimal input adapter and the byte span bindings in temporary storage.
+The [journal module](src/holdfast/Journal.hf) checks each six-field
+row, unpacks its flags and selects the operation. Qualification rejects
+malformed flags, padding and input rows.
 
 The driver receives one row of integers per distinct decision. Every verdict
 must match the HoldFast evaluator, including individual worker results in a
@@ -366,16 +369,19 @@ compiler. The Rocq theorems cover the natural-number predicates only.
 ### Prove the journal decisions
 
 From Linux or WSL, use the trusted checkout's locked Python environment,
-checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/4d509bb3060308fb479d4e116a33bc119401b431/tools/README.md#native-tooling).
+checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/a7cd49ece2734487e173a14385176514de86bf53/tools/README.md#native-tooling).
 Run from the GitFanout root with a Linux path for `HOLDFAST`.
 
 ```console
 python3 -B scripts/check_holdfast.py --holdfast-root HOLDFAST --prove
 ```
 
-The proof step translates the same HoldFast source bytes the comparison
-evaluates. It compiles the translation and the [journal theorems](holdfast/JournalProofs.v)
-without the Rocq cache, audits their assumptions and runs `rocqchk`.
+The proof step links the [Boolean properties](tests/proofs/JournalProperties.hf)
+after the same HoldFast bytes the comparison evaluates. The compiler emits
+a universal theorem for each property. Rocq checks them and the remaining
+[journal theorems](tests/proofs/JournalProofs.v) over unbounded counts,
+lists and traces without the proof cache. The audit checks assumptions
+and runs `rocqchk`.
 The theorems fix the phase and disposition codes and characterize both
 acceptance decisions in both directions for all natural numbers and Booleans.
 They also show that a zero diagnostic means acceptance and that preserving

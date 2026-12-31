@@ -3,11 +3,11 @@ include scripts/sync.py
 include docs/worktree-tools.md
 include scripts/check_holdfast.py
 include scripts/holdfast-revision
-include holdfast/Journal.hf
-include holdfast/Branches.hf
-include holdfast/Changes.hf
-include holdfast/JournalProofs.v
-include holdfast/JournalDriver.c
+include src/holdfast/Journal.hf
+include src/holdfast/Branches.hf
+include src/holdfast/Changes.hf
+include tests/proofs/JournalProofs.v
+include tests/proofs/JournalProperties.hf
 include scripts/native_journal.py
 include scripts/journal_cases.py
 include scripts/generate_journal.py

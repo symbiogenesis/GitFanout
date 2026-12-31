@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from gitfanout import worktree
 
-SOURCES = Path(__file__).resolve().parents[1] / "holdfast"
+SOURCES = Path(__file__).resolve().parents[1] / "src" / "holdfast"
 
 
 def machine_source(source: bytes) -> bytes:
@@ -46,6 +46,51 @@ def check_receipt(receipt: dict[str, object], machine: bytes, emitted: bytes) ->
         raise ValueError("HoldFast receipt differs from the journal source or generated C")
 
 
+# Per-kind maxima from the public row protocol. None admits any u32.
+_FLAG_ROW = (1, 1, 1, 1, 1)
+_ROW_LIMITS = (
+    (None, 1, None, None, None),
+    (1, None, 1, 1, 1),
+    (None, 3, None, None, None),
+    *(_FLAG_ROW,) * 4,
+    (1, 1, 1, 1, 0),
+    (1, 1, 1, 1, 0),
+    (None, 1, 1, 0, 0),
+    (None, 1, 0, 0, 0),
+    (None, None, 1, 1, 0),
+    (None, None, 0, 0, 0),
+    *(_FLAG_ROW,) * 4,
+    (None, 3, 15, 0, 0),
+    (1, 1, None, 0, 0),
+    (1, None, 0, 0, 0),
+)
+
+
+def reject_malformed(binary: Path, source: bytes) -> None:
+    """Require both HoldFast executions to refuse every out-of-domain field."""
+    pure = import_module("toolchain")
+    invalid: list[tuple[int, ...]] = [(kind, 0, 0, 0, 0, 0) for kind in (0, 21, 2**32 - 1)]
+    for kind, limits in enumerate(_ROW_LIMITS, 1):
+        for index, bound in enumerate(limits):
+            if bound is not None:
+                fields = [0] * 5
+                fields[index] = bound + 1
+                invalid.append((kind, *fields))
+    rows = [b"1 0 0 0 0\n", b"1 0 0 0 0 0 0\n", b"1 0 0 -1 0 0\n", b"1 0 0 4294967296 0 0\n"]
+    for values in invalid:
+        args = [str(value) for value in values]
+        if pure.evaluate(source, f"Process({', '.join(args)})", "Nat").value != 255:
+            raise ValueError(f"HoldFast accepted malformed journal fields {values}")
+        rows.append((" ".join(args) + "\n").encode("ascii"))
+    for row in rows:
+        result = subprocess.run(  # noqa: S603 - compiled temporary driver
+            [binary], input=row, stdout=subprocess.PIPE, check=False, timeout=10
+        )
+        if result.returncode != 1 or result.stdout:
+            raise ValueError(f"unexpected native result for malformed journal row {row!r}")
+    print(f"Rejected {len(rows)} malformed journal rows.")
+
+
 def lower_and_run(root: Path, source: bytes, rows: bytes, *, qualify: bool = False) -> bytes:
     compiler = shutil.which("cc")
     if compiler is None:
@@ -69,8 +114,10 @@ def lower_and_run(root: Path, source: bytes, rows: bytes, *, qualify: bool = Fal
                 raise ValueError(f"accepted a mismatched {field}")
             print(f"Represented HoldFast SHA256 {receipt['source_sha256']}")
             print(f"Lowered C SHA256 {receipt['lowered_c_sha256']}")
+        hosted = import_module("toolchain.hosted")
         driver = folder / "driver.c"
-        driver.write_bytes((SOURCES / "JournalDriver.c").read_bytes())
+        adapter = hosted.decimal_driver("Process", 6, reject=255)
+        driver.write_bytes(emitted + adapter.encode("ascii"))
         binary = folder / "journal"
         subprocess.run(  # noqa: S603 - local compiler and fixed flags
             [compiler, "-std=c11", "-O2", driver, "-o", binary],
@@ -78,6 +125,8 @@ def lower_and_run(root: Path, source: bytes, rows: bytes, *, qualify: bool = Fal
             check=True,
             timeout=60,
         )
+        if qualify:
+            reject_malformed(binary, source)
         return subprocess.run(  # noqa: S603 - driver just built in our temporary directory
             [binary],
             cwd=folder,
@@ -204,21 +253,9 @@ def verify_output(output: bytes, expected: bytes) -> None:
         raise ValueError("native journal decisions differ from the HoldFast evaluator")
 
 
-_BRANCH_ABI = b"""
-#include <limits.h>
-_Static_assert(ULONG_MAX == 18446744073709551615UL, "HoldFast requires LP64");
-typedef unsigned long word;
-word gf_insert(unsigned char *backing, word size, word width, word used, int existing) {
-    if (width > size) return 3;
-    word split = size - width;
-    struct holdfast_span_byte data = {0UL, 0UL, split, 1, 1, 1};
-    struct holdfast_span_byte name = {split, split, width, 1, 1, 0};
-    return Insert(backing, &data, &name, used, existing);
-}
-"""
-
-
-def _compile(root: Path, module: str, abi: bytes) -> ctypes.CDLL:
+def _compile(
+    root: Path, module: str, entry: str, parameters: tuple[str, ...], spans: int
+) -> ctypes.CDLL:
     """Compile once in the trusted Linux HoldFast environment for worktree.configure."""
     compiler = shutil.which("cc")
     if sys.platform != "linux" or compiler is None or ctypes.sizeof(ctypes.c_ulong) != 8:
@@ -238,9 +275,11 @@ def _compile(root: Path, module: str, abi: bytes) -> ctypes.CDLL:
             receipt = lowering.lower_file(root.resolve(), source, output_c=emitted)
             body = emitted.read_bytes()
             check_receipt(receipt, source.read_bytes(), body)
+            hosted = import_module("toolchain.hosted")
+            abi = hosted.span_export(entry, parameters, spans=spans, output_index=0)
             subprocess.run(  # noqa: S603 - trusted compiler, fixed arguments and local source
                 [compiler, "-std=c11", "-O2", "-shared", "-fPIC", "-x", "c", "-", "-o", library],
-                input=body + abi,
+                input=body + abi.encode("ascii"),
                 check=True,
                 timeout=60,
             )
@@ -250,7 +289,7 @@ def _compile(root: Path, module: str, abi: bytes) -> ctypes.CDLL:
 
 
 def compile_branches(root: Path) -> worktree.BranchInsert:
-    native = _compile(root, "Branches", _BRANCH_ABI).gf_insert
+    native = _compile(root, "Branches", "Insert", ("usize", "bool"), 2).hf_Insert
     native.argtypes = [ctypes.POINTER(ctypes.c_ubyte), *([ctypes.c_ulong] * 3), ctypes.c_int]
     native.restype = ctypes.c_ulong
 
@@ -258,32 +297,9 @@ def compile_branches(root: Path) -> worktree.BranchInsert:
         if not 0 < width <= len(data) or not 0 <= used <= len(data):
             raise ValueError("invalid HoldFast branch frame")
         backing = ctypes.c_ubyte.from_buffer(data)
-        return int(native(ctypes.byref(backing), len(data), width, used, existing))
+        return int(native(ctypes.byref(backing), len(data) - width, width, used, existing))
 
     return insert
-
-
-_CHANGE_ABI = b"""
-#include <limits.h>
-_Static_assert(ULONG_MAX == 18446744073709551615UL, "HoldFast requires LP64");
-typedef unsigned long word;
-word gf_changes(unsigned char *backing, word size, word output, word bytes, word width) {
-    if (output > size || bytes > size - output || size - output - bytes < 23) return 0;
-    word ids = output + bytes;
-    word tail = size - 23;
-    struct holdfast_span_byte data = {0UL, 0UL, output, 1, 1, 1};
-    struct holdfast_span_byte stream = {output, output, bytes, 1, 1, 0};
-    struct holdfast_span_byte tips = {ids, ids, tail - ids, 1, 1, 0};
-    struct holdfast_span_byte names = {tail, tail, 23UL, 1, 1, 0};
-    word cursor = 0;
-    while (cursor <= bytes) {
-        word next = Scan(backing, &data, &stream, &tips, &names, width, cursor);
-        if (next <= cursor || next > bytes + 1) return 0;
-        cursor = next;
-    }
-    return 1;
-}
-"""
 
 
 def compile_changes(root: Path) -> worktree.ChangeScan:
@@ -295,8 +311,8 @@ def compile_changes(root: Path) -> worktree.ChangeScan:
         or sys.getfilesystemencodeerrors() != "surrogateescape"
     ):
         raise ValueError("native Git path comparison requires UTF-8 with surrogateescape")
-    native = _compile(root, "Changes", _CHANGE_ABI).gf_changes
-    native.argtypes = [ctypes.POINTER(ctypes.c_ubyte), *([ctypes.c_ulong] * 4)]
+    native = _compile(root, "Changes", "Scan", ("usize",), 4).hf_Scan
+    native.argtypes = [ctypes.POINTER(ctypes.c_ubyte), *([ctypes.c_ulong] * 5)]
     native.restype = ctypes.c_ulong
 
     def scan(raw: bytes, tips: tuple[str, ...]) -> bytes:
@@ -313,9 +329,13 @@ def compile_changes(root: Path) -> worktree.ChangeScan:
         frame = bytearray(size + 4)
         frame.extend(raw)
         frame.extend("".join(tips).encode("ascii"))
-        frame.extend(b".worktreesoutout/fanout")
+        names = b".worktreesoutout/fanout"
+        frame.extend(names)
         data = ctypes.c_ubyte.from_buffer(frame)
-        if native(ctypes.byref(data), len(frame), size + 4, len(raw), width) != 1:
+        if (
+            native(ctypes.byref(data), size + 4, len(raw), width * len(tips), len(names), width)
+            != 1
+        ):
             return b""
         return bytes(memoryview(frame)[:size])
 
