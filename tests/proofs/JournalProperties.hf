@@ -299,3 +299,60 @@ public bool HeaderSpec(bool version, bool checkout, bool batch, bool supplied,
            (code == 5) == (policy && base && !mainBranch) &&
            (code == 0) == (policy && base && mainBranch);
 }
+
+// Safety laws concern the projected facts. The host must acquire fresh
+// facts at the appropriate point and validate the destination identity.
+public bool RelativeSpec(bool path, bool anchor, bool parent, bool admin, bool reserved)
+    => RelativeEntry(path, anchor, parent, admin, reserved) ==
+       (path && !anchor && !parent && !admin && !reserved);
+
+public bool ArchiveSpec(bool inside, bool same, bool worker)
+{
+    let code = ArchiveCode(inside, same, worker);
+    return (code == 0) == (inside && !same && !worker) &&
+           (code == 1) == (!inside || same) &&
+           (code == 2) == (inside && !same && worker);
+}
+
+public bool AvailabilitySpec(bool batchOwned, bool locked, bool prunable)
+{
+    let code = Availability(batchOwned, locked, prunable);
+    return (code == 0) == (!batchOwned || !(locked || prunable)) &&
+           (code == 1) == (batchOwned && locked) &&
+           (code == 2) == (batchOwned && !locked && prunable);
+}
+
+public bool WorkerSpec(bool head, bool branch, bool lane, bool root)
+    => SameWorker(head, branch, lane, root) == !(!head || !branch || !lane || !root);
+
+public bool OccupancySpec(bool same, bool removing, bool path)
+    => BranchFree(same, removing, path) == !(same && (!removing || !path));
+
+public bool DedicatedSpec(bool single, bool bare)
+    => Dedicated(single, bare) == !(bare || !single);
+
+public bool HandoffPathSpec(bool absolute, bool parent)
+    => HandoffPath(absolute, parent) == !(!absolute || parent);
+
+public bool CanFollowSpec(bool absolute, bool lock)
+    => CanFollow(absolute, lock) == !(absolute || lock);
+
+public bool ArgumentSpec(bool first, bool empty, bool nul)
+    => Argument(first, empty, nul) == ((!first || !empty) && !nul);
+
+public bool ExplicitCheckSpec(bool nonempty, bool valid, bool accepts)
+    => ExplicitCheck(nonempty, valid, accepts) == !(!nonempty || !valid || !accepts);
+
+public bool DeviceSpec(Nat state, Nat c)
+{
+    let next = DeviceStep(state, c);
+    let terminal = (state == 8 && c == 120) ||
+                   ((state == 9 || state == 12) && c == 110) ||
+                   (state == 11 && c == 108) ||
+                   (state == 13 && c > 48 && c < 58);
+    return (next == 1) == terminal &&
+           (next <= 1 || (next > state && next <= 13 && state >= 2));
+}
+
+public bool DeviceEnds(Nat c)
+    => DeviceStep(0, c) == 0 && DeviceStep(1, c) == 0 && StartDevice == 2 && DeviceDigit == 13;

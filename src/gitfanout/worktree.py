@@ -343,7 +343,7 @@ def _commit(root: Path, revision: str) -> str:
 
 def portable_name(name: str) -> bool:
     """Apply Windows filename restrictions to lane and batch names on every host."""
-    return _SLUG.fullmatch(name) is not None and not ntpath.isreserved(name)
+    return _SLUG.fullmatch(name) is not None
 
 
 def _branch(root: Path, branch: str) -> None:
@@ -361,6 +361,19 @@ def _code(row: str, *facts: bool) -> str:
     for fact in facts:
         index = (index << 1) + fact
     return row[index]
+
+
+def _decision(row: str, *facts: bool) -> bool:
+    return _code(row, *facts) == "1"
+
+
+def _relative(path: Path, *, edit: str | None = None) -> bool:
+    """Project a proposed host edit or Git-reported ignored output before resolution."""
+    admin = edit is not None and any(part.casefold() == ".git" for part in path.parts)
+    reserved = edit is not None and sys.platform == "win32" and os.path.isreserved(edit)
+    return _decision(
+        _journal.RELATIVE, bool(path.parts), bool(path.anchor), ".." in path.parts, admin, reserved
+    )
 
 
 def _checkout_ignored(root: Path, relative: str) -> bool:
@@ -387,15 +400,14 @@ def _ignored_directories(root: Path, relatives: list[str]) -> set[str]:
         source = (root / os.fsdecode(raw_source)).resolve()
         relative = os.fsdecode(raw_target).removesuffix("/")
         target = root / relative
-        code = _code(
+        if _decision(
             _journal.IGNORE,
             source.name == ".gitignore",
             source.is_relative_to(root),
             target == source.parent,
             target.is_relative_to(source.parent),
             pattern.startswith(b"!"),
-        )
-        if code == "1":
+        ):
             matches.add(relative)
     return matches
 
@@ -431,7 +443,7 @@ def _isolated(paths: Sequence[Path], records: list[Worktree]) -> None:
 
 def _dedicated(path: Path, records: list[Worktree]) -> Worktree:
     matches = [record for record in records[1:] if Path(record.path) == path]
-    if len(matches) != 1 or matches[0].bare:
+    if not _decision(_journal.DEDICATED, len(matches) == 1, bool(matches) and matches[0].bare):
         raise WorktreeError(f"not an available dedicated worktree of this repository: {path}")
     return matches[0]
 

@@ -2,6 +2,7 @@
 """Exercise the optional journal comparison without requiring a HoldFast checkout."""
 
 import hashlib
+import ntpath
 import re
 import struct
 import tempfile
@@ -296,9 +297,20 @@ class InstalledJournalTests(unittest.TestCase):
                 for index in (0, size // 2, size - 1):
                     name = "b" * index + char + "a" * (size - index - 1)
                     self.assertEqual(worktree.is_commit_id(name), bool(oid.fullmatch(name)), name)
-        for name in ("con", "prn", "aux", "nul", "lpt1", "com9"):
+        devices = {"con", "prn", "aux", "nul"} | {
+            f"{port}{number}" for port in ("com", "lpt") for number in range(1, 10)
+        }
+        self.assertEqual(set(_journal.DEVICES.split("|")), devices)
+        for name in devices:
             self.assertFalse(worktree.portable_name(name))
             self.assertTrue(worktree.portable_name(name + "-x"))
+            for i, replacement in product(range(len(name)), _journal.INTERIOR):
+                word = name[:i] + replacement + name[i + 1 :]
+                expected = bool(slug.fullmatch(word)) and not ntpath.isreserved(word)
+                self.assertEqual(worktree.portable_name(word), expected, word)
+        for word in ("com", "lpt", "com10", "lpt19", "xcon", "nul7", "conin$", "lpt¹"):
+            expected = bool(slug.fullmatch(word)) and not ntpath.isreserved(word)
+            self.assertEqual(worktree.portable_name(word), expected, word)
 
     def test_project_revision_and_historical_phases(self) -> None:
         class Project(manager.Manager[manager.Batch]):
@@ -335,7 +347,7 @@ class InstalledJournalTests(unittest.TestCase):
             self.assertEqual(len(table), 2**width)
             for index in range(2**width):
                 facts = tuple(ch == "1" for ch in f"{index:0{width}b}")
-                self.assertEqual(manager._decision(table, *facts), index in accepting)
+                self.assertEqual(worktree._decision(table, *facts), index in accepting)
         for paths, message in (([], "summary"), (["source"], None), (["source"], " \t")):
             with self.assertRaisesRegex(manager.FanoutError, "supplied together"):
                 manager._check_edits(paths, message)
@@ -394,6 +406,50 @@ class InstalledJournalTests(unittest.TestCase):
         for workers, output, top, journal in product((False, True), repeat=4):
             code = worktree._code(_journal.RESERVED, workers, output, top, journal)
             self.assertEqual(code == "1", workers or (output and top) or (output and journal))
+
+    def test_handoff_and_lexical_admission_tables(self) -> None:
+        for facts in product((False, True), repeat=5):
+            self.assertEqual(
+                worktree._decision(_journal.RELATIVE, *facts),
+                facts == (True, False, False, False, False),
+            )
+        for facts in product((False, True), repeat=4):
+            self.assertEqual(worktree._decision(_journal.WORKER, *facts), all(facts))
+        for a, b, c in product((False, True), repeat=3):
+            archive = "1" if not a or b else "2" if c else "0"
+            availability = "0" if not a else "1" if b else "2" if c else "0"
+            self.assertEqual(worktree._code(_journal.ARCHIVE, a, b, c), archive)
+            self.assertEqual(worktree._code(_journal.AVAILABILITY, a, b, c), availability)
+            self.assertEqual(
+                worktree._decision(_journal.FREE_BRANCH, a, b, c), not (a and (not b or not c))
+            )
+            self.assertEqual(
+                worktree._decision(_journal.ARGUMENT, a, b, c), not c and (not a or not b)
+            )
+            self.assertEqual(worktree._decision(_journal.EXPLICIT, a, b, c), a and b and c)
+        for a, b in product((False, True), repeat=2):
+            self.assertEqual(worktree._decision(_journal.HANDOFF, a, b), a and not b)
+            self.assertEqual(worktree._decision(_journal.DEDICATED, a, b), a and not b)
+            self.assertEqual(worktree._decision(_journal.FOLLOW, a, b), not (a or b))
+
+    def test_branch_occupancy_depends_on_registration_and_stage(self) -> None:
+        record = retire.LaneRecord("worker", "a" * 40, "ref", True, "lane", "root", "repo", "admin")
+        for removing, branch, path in product(
+            (False, True), ("other", "ref"), ("worker", "elsewhere")
+        ):
+            item = worktree.Worktree(path, branch=branch)
+            with patch.object(retire, "_git", return_value=record.head.encode()):
+                if branch == "ref" and (path != "worker" or not removing):
+                    with self.assertRaisesRegex(retire.RetirementError, "checked out"):
+                        retire._branch_safe(
+                            replay.ROOT, record, record.head, removing=removing, records=[item]
+                        )
+                else:
+                    self.assertTrue(
+                        retire._branch_safe(
+                            replay.ROOT, record, record.head, removing=removing, records=[item]
+                        )
+                    )
 
     def test_reserved_path_matching_stops_at_component_boundaries(self) -> None:
         tip = "a" * 40

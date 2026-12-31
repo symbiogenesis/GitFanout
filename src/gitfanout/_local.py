@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import override
 
 from . import _journal, worktree
-from .manager import Batch, BatchArgs, Manager, _decision
+from .manager import Batch, BatchArgs, Manager
+from .worktree import _decision
 
 
 class LocalBatch(Batch):
@@ -14,12 +15,10 @@ class LocalBatch(Batch):
 
 
 def _valid_check(value: object) -> bool:
-    if not isinstance(value, list):
-        return False
-    for index, arg in enumerate(value):
-        if not isinstance(arg, str) or "\0" in arg or (index == 0 and not arg):
-            return False
-    return True
+    return isinstance(value, list) and all(
+        isinstance(arg, str) and _decision(_journal.ARGUMENT, index == 0, not arg, "\0" in arg)
+        for index, arg in enumerate(value)
+    )
 
 
 class Local(Manager[LocalBatch]):

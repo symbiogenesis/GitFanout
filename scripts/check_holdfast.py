@@ -58,6 +58,18 @@ PROPERTIES = (
     "WidthSpec",
     "CharacterSpec",
     "HeaderSpec",
+    "RelativeSpec",
+    "ArchiveSpec",
+    "AvailabilitySpec",
+    "WorkerSpec",
+    "OccupancySpec",
+    "DedicatedSpec",
+    "HandoffPathSpec",
+    "CanFollowSpec",
+    "ArgumentSpec",
+    "ExplicitCheckSpec",
+    "DeviceSpec",
+    "DeviceEnds",
 )
 COLLECTIONS = ("CompletedWorkers", "PrefixScan", "ValidationRequired")
 CASES = {
@@ -377,6 +389,30 @@ def qualify_recovery(root: Path, source: bytes) -> None:
     """Require policy changes to affect the same decisions in pure and represented code."""
     pure = import_module("toolchain")
     controls = (
+        (
+            b"anchored || parent || admin",
+            b"anchored || admin",
+            "RelativeEntry(true, false, true, false, false)",
+            b"22 1 0 1 0 0",
+            False,
+            True,
+        ),
+        (
+            b"removing && samePath",
+            b"samePath",
+            "BranchFree(true, false, true)",
+            b"26 1 0 1 0 0",
+            False,
+            True,
+        ),
+        (
+            b"c >= 49 && c <= 57",
+            b"c >= 48 && c <= 57",
+            "DeviceStep(13, 48)",
+            b"32 13 48 0 0 0",
+            0,
+            1,
+        ),
         (b" || (last && below)", b"", "PrefixCode(false, false, true, true)", b"8 0 0 1 1 0", 2, 0),
         (
             b"if (!sameTip)",

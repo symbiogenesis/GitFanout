@@ -173,7 +173,11 @@ HoldFast specifies the lengths and permitted characters of lane names,
 batch names and lowercase Git object IDs. The generator checks the widths
 and emits character classes and repetition counts for the host's compiled
 regular expressions. A lane can contain a hyphen only in its interior.
-The host also applies Windows device restrictions on every platform.
+HoldFast also recognizes Windows device names in the lane alphabet. The
+generator follows the finite set of live prefixes and excludes exact
+matches in the compiled lane expression. A suffix such as `-test` makes
+`com1-test` distinct from `com1`. Branch components can use a wider
+alphabet and still go through the platform's Windows filename checks.
 The self-contained source loader checks its own inputs before this data
 is available.
 
@@ -239,7 +243,9 @@ select the diagnostic. An absent branch field differs from an explicit null
 branch on a detached worker. A project manager can delegate revision checks
 to its own policy and register historical phases with no retirement results.
 
-HoldFast also decides when a resumed check command must match, when a path
+The CLI identifies subcommands supporting explicit checks. HoldFast
+requires this flag, a nonempty executable name and NUL-free arguments.
+It also decides when a resumed check command must match, when a path
 requires a nonblank message and when GitFanout may reuse earlier validation.
 Only an interrupted retirement with no explicit edits probes the current
 revision for reuse. Both saved revisions must match it. The manager still
@@ -258,8 +264,19 @@ ancestry check and the permitted operations from the receipt phase and
 worker and branch presence. A `removing` receipt can describe either side
 of Git's removal. A `removed` receipt blocks a recreated checkout and a
 `complete` receipt also blocks a recreated branch, even at the original
-commit. The host verifies the live identities, ancestry, locks and paths
-before changing the checkout or branch.
+commit. HoldFast checks lock and availability flags for owned workers
+at handoff and again at removal. It compares the commit, branch, output
+lane and lane root with the handoff. Only the original registration may
+occupy the branch during removal. After removal even a registration at
+the same path blocks branch deletion.
+
+HoldFast also checks lexical scope before the host resolves proposed edit
+paths or moves ignored entries. It excludes absolute and parent references,
+protects Git metadata during edits, and requires archive destinations below
+batch storage and outside the worker. A directory link must be relative
+and must not name a lock before the host can check its target. The host
+obtains these facts from Git and filesystem probes, checks ancestry and
+rechecks the live identities before changing the checkout or branch.
 
 [The qualification pin](scripts/holdfast-revision) contains the reviewed
 HoldFast commit, as 40 lowercase hexadecimal digits and a single LF.
@@ -313,7 +330,10 @@ This command regenerates the data in memory and rejects any byte difference.
 It compares every installed cell with compiled HoldFast, including resume,
 edit pairing, delegated revision checks, historical phases, branch
 namespace transitions, checkout identity, ignore matches, merge path
-protection, ancestry checks, batch and receipt transitions and recovery.
+protection, ancestry checks, worker identity, path scope, command arguments,
+batch and receipt transitions and recovery. Device recognition is replayed
+against an independent prefix table. Host tests also compare the device
+names and their single-character variants against Windows filename rules.
 It also requires the proof audit and the
 [native replay](#run-the-journal-decisions-natively). It prints SHA-256
 digests of the original source, the represented HoldFast source and the

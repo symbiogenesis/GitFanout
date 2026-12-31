@@ -76,6 +76,14 @@ def table(source: bytes) -> bytes:
         ("REUSE", "CanReuse", 5),
         ("IGNORE", "AllowIgnore", 5),
         ("RESERVED", "ReservedPath", 4),
+        ("RELATIVE", "RelativeEntry", 5),
+        ("WORKER", "SameWorker", 4),
+        ("FREE_BRANCH", "BranchFree", 3),
+        ("DEDICATED", "Dedicated", 2),
+        ("HANDOFF", "HandoffPath", 2),
+        ("FOLLOW", "CanFollow", 2),
+        ("ARGUMENT", "Argument", 3),
+        ("EXPLICIT", "ExplicitCheck", 3),
     ):
         row = "".join(
             decision(f"{function}({', '.join(inputs)})") for inputs in product(flags, repeat=arity)
@@ -87,6 +95,8 @@ def table(source: bytes) -> bytes:
         ("INCOMING", "IncomingCode", 3, 2),
         ("CHECKOUT", "CheckoutCode", 5, 5),
         ("HEADER", "HeaderCode", 8, 5),
+        ("ARCHIVE", "ArchiveCode", 3, 2),
+        ("AVAILABILITY", "Availability", 3, 2),
     ):
         row = "".join(
             code(f"{function}({', '.join(inputs)})", limit)
@@ -132,6 +142,7 @@ def table(source: bytes) -> bytes:
         row = "".join(code(f"AdvanceReceipt({phase}, {event})", len(RECEIPTS)) for event in events)
         lines.append(f'    "{name}": "{row}",')
     lines.append("}")
+    interior = ""
     for name, oid, boundary in (
         ("ENDPOINT", "false", "true"),
         ("INTERIOR", "false", "false"),
@@ -143,6 +154,28 @@ def table(source: bytes) -> bytes:
         if not alphabet or any(not (c.isalnum() or c == "-") for c in alphabet):
             raise ValueError(f"unsupported alphabet for {name}")
         lines.append(f'{name} = "{alphabet}"')
+        if name == "INTERIOR":
+            interior = alphabet
+    # Enumerate the finite language via the checked transition function.
+    # Every live prefix increases the state. Reject cycles before expansion.
+    start = int(code("StartDevice", 255))
+    final = int(code("DeviceDigit", 255))
+    pending = [("", start)]
+    devices: list[str] = []
+    while pending:
+        prefix, state = pending.pop()
+        for char in interior:
+            successor = int(code(f"DeviceStep({state}, {ord(char)})", final))
+            if successor == 1:
+                devices.append(prefix + char)
+            elif successor:
+                if successor <= state:
+                    raise ValueError("non-increasing device state")
+                pending.append((prefix + char, successor))
+    words = "|".join(sorted(devices))
+    lines.append("DEVICES = (")
+    lines.extend(f'    "{words[i : i + 64]}"' for i in range(0, len(words), 64))
+    lines.append(")")
     limit = int(code("MaxLane", 255))
     short = int(code("ShortOid", 255))
     long = int(code("LongOid", 255))
@@ -154,7 +187,10 @@ def table(source: bytes) -> bytes:
                 raise ValueError("name widths do not match the compiled pattern")
     lines.extend(
         [
-            f'LANE = f"[{{ENDPOINT}}](?:[{{INTERIOR}}]{{{{0,{limit - 2}}}}}[{{ENDPOINT}}])?"',
+            (
+                f'LANE = rf"(?!(?:{{DEVICES}})\\Z)[{{ENDPOINT}}]'
+                f'(?:[{{INTERIOR}}]{{{{0,{limit - 2}}}}}[{{ENDPOINT}}])?"'
+            ),
             f'OID = f"[{{HEX}}]{{{{{short}}}}}(?:[{{HEX}}]{{{{{long - short}}}}})?"',
         ]
     )

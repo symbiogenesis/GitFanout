@@ -64,6 +64,8 @@ _ROW_LIMITS = (
     (1, 1, None, 0, 0),
     (1, None, 0, 0, 0),
     (3, 3, 3, 3, 0),
+    *(_FLAG_ROW,) * 10,
+    (None, None, 0, 0, 0),
 )
 
 
@@ -201,6 +203,17 @@ def check_installed(root: Path, source: bytes) -> None:
         for point in (*range(256), 0xD800, 0x10FFFF, 0xFFFF_FFFF):
             rows.append(f"19 {oid} {edge} {point} 0 0\n")
             expected.append(f"{int(point < 128 and chr(point) in alphabet)}\n")
+    # Prefix states and terminal codes are independent of the source compiler.
+    prefixes = ("", "a", "c", "l", "n", "p", "au", "co", "lp", "nu", "pr")
+    transitions = {word: index for index, word in enumerate(prefixes, start=2)}
+    transitions.update({"com": 13, "lpt": 13})
+    for state, prefix in enumerate((*prefixes, "com"), 2):
+        for c in (*range(128), 255, 0x10FFFF, 0xFFFF_FFFF):
+            word = prefix + chr(c) if c < 128 else ""
+            accepted = word in {"aux", "con", "nul", "prn"} or (state == 13 and 49 <= c <= 57)
+            code = 1 if accepted else transitions.get(word, 0) if word else 0
+            rows.append(f"32 {state} {c} 0 0 0\n")
+            expected.append(f"{code}\n")
     for oid, expression in enumerate((_journal.LANE, _journal.OID)):
         for size in (*range(128), 0xFFFF_FFFF):
             accepted = size < 128 and re.fullmatch(expression, "a" * size) is not None
@@ -222,6 +235,16 @@ def check_installed(root: Path, source: bytes) -> None:
         (15, _journal.RESERVED),
         (16, _journal.INCOMING),
         (17, _journal.CHECKOUT),
+        (22, _journal.RELATIVE),
+        (23, _journal.ARCHIVE),
+        (24, _journal.AVAILABILITY),
+        (25, _journal.WORKER),
+        (26, _journal.FREE_BRANCH),
+        (27, _journal.DEDICATED),
+        (28, _journal.HANDOFF),
+        (29, _journal.FOLLOW),
+        (30, _journal.ARGUMENT),
+        (31, _journal.EXPLICIT),
     ):
         width = len(codes).bit_length() - 1
         for column, code in enumerate(codes):

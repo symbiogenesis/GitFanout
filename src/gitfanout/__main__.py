@@ -3,7 +3,7 @@
 
 import sys
 
-from . import worktree
+from . import _journal, worktree
 lazy from ._local import Local, _valid_check
 lazy from ._local import LocalBatch as LocalBatch
 
@@ -16,11 +16,8 @@ def main(argv: list[str] | None = None) -> int:
     if "--check" in args:
         marker = args.index("--check")
         check, args = args[marker + 1 :], args[:marker]
-        if (
-            not check
-            or not _valid_check(check)
-            or args[:1] not in (["init"], ["complete"], ["finish"])
-        ):
+        accepts = args[:1] in (["init"], ["complete"], ["finish"])
+        if not worktree._decision(_journal.EXPLICIT, bool(check), _valid_check(check), accepts):
             print(
                 "use --check COMMAND [ARG ...] last with init, complete or finish", file=sys.stderr
             )
