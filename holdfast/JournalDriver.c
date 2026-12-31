@@ -74,6 +74,17 @@ int main(void)
                 return 1;
             }
             verdict = (int)code;
+        } else if (kind == 18 && b <= 3U && c <= 15U && (d | e) == 0) {
+            unsigned int code = ShapeCode(a, b >> 1, b & 1U, c >> 3, (c >> 2) & 1U,
+                                          (c >> 1) & 1U, c & 1U);
+            if (code > 4U) {
+                return 1;
+            }
+            verdict = (int)code;
+        } else if (kind == 19 && (a | b) <= 1U && (d | e) == 0) {
+            verdict = NameChar(a, b, c);
+        } else if (kind == 20 && a <= 1U && (c | d | e) == 0) {
+            verdict = NameWidth(a, b);
         } else {
             return 1;
         }

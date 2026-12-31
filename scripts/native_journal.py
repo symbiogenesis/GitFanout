@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from importlib import import_module
+from itertools import product
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -127,11 +128,32 @@ def check_installed(root: Path, source: bytes) -> None:
 
     rows = []
     expected = []
-    for (workers, results, known), codes in _journal.BATCH.items():
+    for shape, codes in enumerate(_journal.BATCH):
         for column, code in enumerate(codes):
+            phase, flags = divmod(column, 4)
+            rows.append(f"18 {phase + 1} {flags} {shape} 0 0\n")
+            expected.append(f"{code}\n")
+    for workers, results, known in product((0, 1, 2**32 - 1), repeat=3):
+        shape = (
+            8 * (results == 0)
+            + 4 * (results == known)
+            + 2 * (results <= workers)
+            + (results == workers)
+        )
+        for column, code in enumerate(_journal.BATCH[shape]):
             phase, flags = divmod(column, 4)
             rows.append(f"3 {phase + 1} {flags} {workers} {results} {known}\n")
             expected.append(f"{code}\n")
+    for oid, edge in product(range(2), repeat=2):
+        alphabet = _journal.HEX if oid else _journal.ENDPOINT if edge else _journal.INTERIOR
+        for point in (*range(256), 0xD800, 0x10FFFF, 0xFFFF_FFFF):
+            rows.append(f"19 {oid} {edge} {point} 0 0\n")
+            expected.append(f"{int(point < 128 and chr(point) in alphabet)}\n")
+    for oid, expression in enumerate((_journal.LANE, _journal.OID)):
+        for size in (*range(128), 0xFFFF_FFFF):
+            accepted = size < 128 and re.fullmatch(expression, "a" * size) is not None
+            rows.append(f"20 {oid} {size} 0 0 0\n")
+            expected.append(f"{int(accepted)}\n")
     for disposition, name in enumerate(("retired", "retained-host-managed"), 1):
         for column, code in enumerate(_journal.RESULT[name]):
             owned, path, branch, valid = f"{column:04b}"
@@ -174,7 +196,7 @@ def check_installed(root: Path, source: bytes) -> None:
             expected.append(f"{code}\n")
     actual = lower_and_run(root, source, "".join(rows).encode("ascii"))
     verify_output(actual, "".join(expected).encode("ascii"))
-    print(f"Native replay matched all {len(rows)} installed cells.")
+    print(f"Native replay matched all {len(rows)} installed and boundary decisions.")
 
 
 def verify_output(output: bytes, expected: bytes) -> None:

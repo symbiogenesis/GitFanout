@@ -66,13 +66,18 @@ Theorem batch_code_spec : forall phase delegated agreed workers results known,
   f_AcceptBatch (if phase =? 6 then 1 else phase)
                 (delegated || agreed) workers results known = true.
 Proof.
-  intros. unfold f_BatchCode, f_CanonicalPhase, c_Legacy, c_Initialized.
-  cbv zeta. destruct (f_AcceptBatch _ _ _ _ _); [easy |].
+  intros. unfold f_BatchCode, f_ShapeCode, f_AcceptBatch, f_CanonicalPhase, c_Legacy, c_Initialized.
+  cbv zeta. destruct (f_AcceptShape _ _ _ _ _ _); [easy |].
   repeat match goal with | |- context [if ?b then _ else _] => destruct b end;
     split; discriminate.
 Qed.
 
-(* Canonicalizing the counts preserves exactly the comparisons in the postcondition. *)
+Theorem direct_diagnostic : forall phase delegated agreed w r k,
+  f_ShapeCode phase delegated agreed (r =? 0) (r =? k) (r <=? w) (r =? w) =
+  f_BatchCode phase delegated agreed w r k.
+Proof. reflexivity. Qed.
+
+(* The representation preserves exactly the comparisons in the postcondition. *)
 Theorem batch_shape : forall phase delegated agreed w r k w' r' k',
   (r = 0 <-> r' = 0) -> (r = k <-> r' = k') ->
   (r <= w <-> r' <= w') -> (r = w <-> r' = w') ->
@@ -268,6 +273,35 @@ Theorem checkout_permission : forall local stable expected base exact ancestor,
 Proof.
   intros local stable expected base exact ancestor. rewrite checkout_spec.
   destruct local, stable, expected, base, exact, ancestor; cbn; intuition discriminate.
+Qed.
+
+Theorem width_spec : forall oid n, f_NameWidth oid n = true <->
+  if oid then n = 40 \/ n = 64 else 1 <= n <= 80.
+Proof.
+  intros [|] n.
+  - change (((n =? 40) || (n =? 64)) = true <-> n = 40 \/ n = 64).
+    rewrite orb_true_iff, !Nat.eqb_eq. tauto.
+  - change (((1 <=? n) && (n <=? 80)) = true <-> 1 <= n <= 80).
+    rewrite andb_true_iff, !Nat.leb_le. tauto.
+Qed.
+
+Theorem character_spec : forall oid edge c, f_NameChar oid edge c = true <->
+  (48 <= c <= 57) \/ (97 <= c <= 102) \/
+  (oid = false /\ ((103 <= c <= 122) \/ (edge = false /\ c = 45))).
+Proof.
+  intros oid edge c. unfold f_NameChar.
+  change (f_NameRole c) with
+    (if ((48 <=? c) && (c <=? 57)) || ((97 <=? c) && (c <=? 102)) then 3
+     else if (103 <=? c) && (c <=? 122) then 2 else if c =? 45 then 1 else 0).
+  destruct oid, edge;
+    repeat match goal with
+    | |- context [if ?b then _ else _] => destruct b eqn:?
+    end; cbn;
+    repeat match goal with
+    | h : (_ || _) = true |- _ => rewrite orb_true_iff in h
+    | h : (_ || _) = false |- _ => rewrite orb_false_iff in h
+    end; repeat progress (rewrite ?andb_true_iff, ?andb_false_iff, ?Nat.leb_le,
+        ?Nat.leb_gt, ?Nat.eqb_eq, ?Nat.eqb_neq in *); intuition (try discriminate; lia).
 Qed.
 
 End JournalProof.

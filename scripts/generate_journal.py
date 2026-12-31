@@ -51,23 +51,17 @@ def table(source: bytes) -> bytes:
         *(f'    "{name}": {index},' for index, name in enumerate(PHASES)),
         "}",
         f"LEGACY = {len(PHASES)}",
-        (
-            "# Rank tuple for worker, result and known counts. "
-            "Column order is phase, delegation, agreement."
-        ),
-        "BATCH = {",
+        "# Row bits are empty, recognized, fits, full. Columns are phase, delegation, agreement.",
+        "BATCH = (",
     ]
     flags = ("false", "true")
-    # Ranks start at zero, include zero and have no gaps. A known key appears in both sets.
-    for w, r, k in product(range(4), repeat=3):
-        if k > min(w, r) or {0, w, r, k} != set(range(max(w, r) + 1)):
-            continue
+    for facts in product(flags, repeat=4):
         row = "".join(
-            code(f"BatchCode({phase}, {external}, {same}, {w}, {r}, {k})")
+            code(f"ShapeCode({phase}, {external}, {same}, {', '.join(facts)})")
             for phase, external, same in product((*PHASES.values(), "Legacy"), flags, flags)
         )
-        lines.append(f'    {w, r, k}: "{row}",')
-    lines.extend(["}", "# Column order is ownership, path, branch and revision.", "RESULT = {"])
+        lines.append(f'    "{row}",')
+    lines.extend([")", "# Column order is ownership, path, branch and revision.", "RESULT = {"])
     for name, status in DISPOSITIONS.items():
         row = "".join(
             decision(f"AcceptResult({owned}, {status}, {path}, {branch}, {valid})")
@@ -132,6 +126,32 @@ def table(source: bytes) -> bytes:
         row = "".join(code(f"AdvanceReceipt({phase}, {event})", len(RECEIPTS)) for event in events)
         lines.append(f'    "{name}": "{row}",')
     lines.append("}")
+    for name, oid, boundary in (
+        ("ENDPOINT", "false", "true"),
+        ("INTERIOR", "false", "false"),
+        ("HEX", "true", "false"),
+    ):
+        alphabet = "".join(
+            chr(n) for n in range(128) if decision(f"NameChar({oid}, {boundary}, {n})") == "1"
+        )
+        if not alphabet or any(not (c.isalnum() or c == "-") for c in alphabet):
+            raise ValueError(f"unsupported alphabet for {name}")
+        lines.append(f'{name} = "{alphabet}"')
+    limit = int(code("MaxLane", 255))
+    short = int(code("ShortOid", 255))
+    long = int(code("LongOid", 255))
+    if limit < 2 or not 0 < short < long:
+        raise ValueError("invalid HoldFast name bounds")
+    for n in range(max(limit, long) + 2):
+        for oid, valid in (("true", n in (short, long)), ("false", 1 <= n <= limit)):
+            if decision(f"NameWidth({oid}, {n})") != str(int(valid)):
+                raise ValueError("name widths do not match the compiled pattern")
+    lines.extend(
+        [
+            f'LANE = f"[{{ENDPOINT}}](?:[{{INTERIOR}}]{{{{0,{limit - 2}}}}}[{{ENDPOINT}}])?"',
+            f'OID = f"[{{HEX}}]{{{{{short}}}}}(?:[{{HEX}}]{{{{{long - short}}}}})?"',
+        ]
+    )
     return "\n".join([*lines, ""]).encode("ascii")
 
 

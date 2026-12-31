@@ -35,6 +35,9 @@ THEOREMS = (
     "completed_workers",
     "batch_code_spec",
     "batch_shape",
+    "direct_diagnostic",
+    "width_spec",
+    "character_spec",
     "resume_spec",
     "edit_spec",
     "inspect_spec",
@@ -56,6 +59,25 @@ THEOREMS = (
     "checkout_spec",
     "checkout_permission",
 )
+
+
+def qualification_revision(root: Path) -> str:
+    """Reject another compiler checkout before importing the toolchain and again at exit."""
+    pin = ROOT / "scripts" / "holdfast-revision"
+    if pin.is_symlink() or not pin.is_file():
+        raise ValueError("missing or redirected HoldFast qualification pin")
+    data = pin.read_bytes()
+    if re.fullmatch(rb"[0-9a-f]{40}\n", data) is None:
+        raise ValueError("invalid HoldFast qualification pin")
+    expected = data[:-1].decode("ascii")
+    head, (top,) = worktree._commit_and_paths(root, "HEAD", "--show-toplevel")
+    if top != root or head != expected:
+        raise ValueError(f"qualification requires a HoldFast checkout at {expected}")
+    if worktree._git(
+        root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"
+    ):
+        raise ValueError("qualification requires a clean HoldFast checkout")
+    return head
 
 
 def audit(gallina: str) -> None:
@@ -322,6 +344,22 @@ def qualify_recovery(root: Path, source: bytes) -> None:
             5,
             0,
         ),
+        (
+            b"code <= 102",
+            b"code <= 103",
+            "NameChar(true, false, 103)",
+            b"19 1 0 103 0 0",
+            False,
+            True,
+        ),
+        (
+            b"width <= MaxLane",
+            b"width < MaxLane",
+            "NameWidth(false, 80)",
+            b"20 0 80 0 0 0",
+            True,
+            False,
+        ),
     )
     for guard, replacement, call, row, original, modified in controls:
         kind = "bool" if type(original) is bool else "Nat"
@@ -332,7 +370,9 @@ def qualify_recovery(root: Path, source: bytes) -> None:
             raise ValueError(f"evaluator missed the changed policy for {call}")
         output = native_journal.lower_and_run(root, changed, row + b"\n")
         native_journal.verify_output(output, f"{int(modified)}\n".encode("ascii"))
-    print("Detected changed namespace, isolation, identity, recovery and transition rules.")
+    print(
+        "Detected changed grammar, namespace, isolation, identity, recovery and transition rules."
+    )
 
 
 def audit_branches(root: Path) -> None:
@@ -476,6 +516,7 @@ def main() -> int:
     try:
         source = (ROOT / "holdfast" / "Journal.hf").read_bytes()
         root = args.holdfast_root.resolve()
+        revision = qualification_revision(root) if args.qualify else None
         native: dict[bytes, bool] | None = {} if args.native or args.qualify else None
         evaluate = evaluator(root, source, prove=args.prove or args.qualify, native=native)
         if args.qualify and native is not None:
@@ -499,6 +540,9 @@ def main() -> int:
         if native is not None:
             native_journal.check(root, source, native, qualify=args.qualify)
         if args.qualify and not rejected:
+            if qualification_revision(root) != revision:
+                raise ValueError("HoldFast qualification pin changed during replay")
+            print(f"Qualified with HoldFast {revision}.")
             print("HoldFast journal qualification passed.")
     except (
         AssertionError,
