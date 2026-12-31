@@ -167,4 +167,67 @@ Proof.
   destruct phase as [|[|[|[|[|n]]]]]; destruct present, branch; cbn; intuition (try discriminate; lia).
 Qed.
 
+Theorem event_codes :
+  (c_Merged, c_Joined, c_Validated, c_Recorded, c_Settled) = (1, 2, 3, 4, 5) /\
+  (c_Prepared, c_Removing, c_Removed, c_Finished) = (1, 2, 3, 4) /\
+  (c_BeginRemoval, c_EndRemoval, c_Finalize) = (1, 2, 3).
+Proof. repeat split; reflexivity. Qed.
+
+Theorem dispatch_spec : forall phase finish,
+  f_Dispatch phase finish =
+    match phase with
+    | 1 | 2 | 3 | 6 => 1
+    | 4 => if finish then 2 else 0
+    | 5 => if finish then 3 else 0
+    | _ => 0
+    end.
+Proof. intros [|[|[|[|[|[|[|n]]]]]]] finish; destruct finish; reflexivity. Qed.
+
+Theorem advance_spec : forall phase event agree full,
+  f_Advance phase event agree full =
+    match phase, event with
+    | (1 | 2 | 3 | 6), 1 => 2
+    | (1 | 2 | 3 | 6), 2 => 3
+    | 3, 3 | 4, (3 | 4) => if agree then 4 else 0
+    | 4, 5 => if andb agree full then 5 else 0
+    | _, _ => 0
+    end.
+Proof.
+  intros [|[|[|[|[|[|[|p]]]]]]] [|[|[|[|[|[|e]]]]]] agree full;
+    destruct agree, full; reflexivity.
+Qed.
+
+(* No sequence of merges, worker results or failed validations can reach
+   retirement or completion, even if the caller requests a full result set. *)
+Definition observation := (nat * bool * bool)%type.
+Definition step (phase : nat) (input : observation) :=
+  let '(event, agree, full) := input in f_Advance phase event agree full.
+
+Theorem validation_required : forall trace phase,
+  phase <= 3 ->
+  (forall full, ~In (3, true, full) trace) ->
+  fold_left step trace phase <= 3.
+Proof.
+  induction trace as [|[[event agree] full] rest IH]; intros phase early missing.
+  - exact early.
+  - cbn [fold_left]. apply IH.
+    + unfold step. rewrite advance_spec.
+      assert (event <> 3 \/ agree = false).
+      { destruct (Nat.eq_dec event 3); [right | now left].
+        subst. destruct agree; [exfalso; apply (missing full); now left | reflexivity]. }
+      destruct phase as [|[|[|[|p]]]]; try lia.
+      all: destruct event as [|[|[|[|e]]]]; destruct agree; cbn; intuition (try discriminate; lia).
+    + intros flag found. apply (missing flag). now right.
+Qed.
+
+Theorem receipt_step_spec : forall phase event,
+  f_AdvanceReceipt phase event =
+    match phase, event with
+    | (1 | 2), 1 => 2
+    | 2, 2 => 3
+    | (2 | 3 | 4), 3 => 4
+    | _, _ => 0
+    end.
+Proof. intros [|[|[|[|[|n]]]]] [|[|[|[|m]]]]; reflexivity. Qed.
+
 End JournalProof.

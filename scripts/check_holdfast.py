@@ -45,6 +45,11 @@ THEOREMS = (
     "recovery_spec",
     "remove_permission",
     "prune_permission",
+    "event_codes",
+    "dispatch_spec",
+    "advance_spec",
+    "validation_required",
+    "receipt_step_spec",
 )
 
 
@@ -280,6 +285,22 @@ def qualify_recovery(root: Path, source: bytes) -> None:
             5,
             3,
         ),
+        (
+            b"event == Settled && agreed && full",
+            b"event == Settled && agreed",
+            "Advance(4, 5, true, false)",
+            b"12 4 5 1 0 0",
+            0,
+            5,
+        ),
+        (
+            b"event == EndRemoval && phase == Removing",
+            b"event == EndRemoval && phase <= Removing",
+            "AdvanceReceipt(1, 2)",
+            b"13 1 2 0 0 0",
+            0,
+            3,
+        ),
     )
     for guard, replacement, call, row, original, modified in controls:
         if source.count(guard) != 1 or pure.evaluate(source, call, "Nat").value != original:
@@ -289,7 +310,7 @@ def qualify_recovery(root: Path, source: bytes) -> None:
             raise ValueError(f"evaluator missed the changed policy for {call}")
         output = native_journal.lower_and_run(root, changed, row + b"\n")
         native_journal.verify_output(output, f"{modified}\n".encode("ascii"))
-    print("Detected namespace, branch identity and removal policy changes in native execution.")
+    print("Detected namespace, branch, recovery and journal transition changes in native code.")
 
 
 def audit_branches(root: Path) -> None:

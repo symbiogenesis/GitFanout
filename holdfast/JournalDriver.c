@@ -44,6 +44,24 @@ int main(void)
                 return 1;
             }
             verdict = (int)code;
+        } else if (kind == 11 && b <= 1U && (c | d | e) == 0) {
+            unsigned int code = Dispatch(a, b);
+            if (code > 3U) {
+                return 1;
+            }
+            verdict = (int)code;
+        } else if (kind == 12 && (c | d) <= 1U && e == 0) {
+            unsigned int code = Advance(a, b, c, d);
+            if (code > 5U) {
+                return 1;
+            }
+            verdict = (int)code;
+        } else if (kind == 13 && (c | d | e) == 0) {
+            unsigned int code = AdvanceReceipt(a, b);
+            if (code > 4U) {
+                return 1;
+            }
+            verdict = (int)code;
         } else {
             return 1;
         }

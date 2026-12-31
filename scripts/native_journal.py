@@ -158,6 +158,19 @@ def check_installed(root: Path, source: bytes) -> None:
             present, branch = divmod(column, 2)
             rows.append(f"10 {phase} {present} {branch} 0 0\n")
             expected.append(f"{code}\n")
+    for column, code in enumerate(_journal.ACTIONS):
+        phase, finish = divmod(column, 2)
+        rows.append(f"11 {phase + 1} {finish} 0 0 0\n")
+        expected.append(f"{code}\n")
+    for event, codes in enumerate(_journal.NEXT.values(), 1):
+        for column, code in enumerate(codes):
+            phase, flags = divmod(column, 4)
+            rows.append(f"12 {phase + 1} {event} {flags >> 1} {flags & 1} 0\n")
+            expected.append(f"{code}\n")
+    for phase, codes in enumerate(_journal.NEXT_RECEIPT.values(), 1):
+        for event, code in enumerate(codes, 1):
+            rows.append(f"13 {phase} {event} 0 0 0\n")
+            expected.append(f"{code}\n")
     actual = lower_and_run(root, source, "".join(rows).encode("ascii"))
     verify_output(actual, "".join(expected).encode("ascii"))
     print(f"Native replay matched all {len(rows)} installed cells.")
