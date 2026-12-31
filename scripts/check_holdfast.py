@@ -50,6 +50,11 @@ THEOREMS = (
     "advance_spec",
     "validation_required",
     "receipt_step_spec",
+    "ignore_spec",
+    "reserved_spec",
+    "incoming_spec",
+    "checkout_spec",
+    "checkout_permission",
 )
 
 
@@ -301,16 +306,33 @@ def qualify_recovery(root: Path, source: bytes) -> None:
             0,
             3,
         ),
+        (
+            b"below && !negated",
+            b"below",
+            "AllowIgnore(true, true, false, true, true)",
+            b"14 1 1 0 1 1",
+            False,
+            True,
+        ),
+        (
+            b"if (atBase)",
+            b"if (atBase || exact)",
+            "CheckoutCode(true, true, true, false, true)",
+            b"17 1 1 1 0 1",
+            5,
+            0,
+        ),
     )
     for guard, replacement, call, row, original, modified in controls:
-        if source.count(guard) != 1 or pure.evaluate(source, call, "Nat").value != original:
+        kind = "bool" if type(original) is bool else "Nat"
+        if source.count(guard) != 1 or pure.evaluate(source, call, kind).value != original:
             raise ValueError(f"invalid control for {call}")
         changed = source.replace(guard, replacement)
-        if pure.evaluate(changed, call, "Nat").value != modified:
+        if pure.evaluate(changed, call, kind).value != modified:
             raise ValueError(f"evaluator missed the changed policy for {call}")
         output = native_journal.lower_and_run(root, changed, row + b"\n")
-        native_journal.verify_output(output, f"{modified}\n".encode("ascii"))
-    print("Detected namespace, branch, recovery and journal transition changes in native code.")
+        native_journal.verify_output(output, f"{int(modified)}\n".encode("ascii"))
+    print("Detected changed namespace, isolation, identity, recovery and transition rules.")
 
 
 def audit_branches(root: Path) -> None:

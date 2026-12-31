@@ -62,6 +62,18 @@ int main(void)
                 return 1;
             }
             verdict = (int)code;
+        } else if (kind >= 14 && kind <= 17 && (a | b | c | d | e) <= 1U) {
+            unsigned int code;
+            switch (kind) {
+                case 14: code = AllowIgnore(a, b, c, d, e); break;
+                case 15: code = ReservedPath(a, b, c, d); break;
+                case 16: code = IncomingCode(a, b, c); break;
+                default: code = CheckoutCode(a, b, c, d, e); break;
+            }
+            if (code > (kind <= 15 ? 1U : kind == 16 ? 2U : 5U)) {
+                return 1;
+            }
+            verdict = (int)code;
         } else {
             return 1;
         }

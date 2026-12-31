@@ -213,3 +213,50 @@ public Nat AdvanceReceipt(Nat phase, Nat event)
         }
     }
 }
+
+// The host resolves the rule file and compares the target path to its parent.
+// Only positive rules from this checkout can authorize child directories.
+public bool AllowIgnore(bool ruleFile, bool inside, bool same, bool below, bool negated)
+    => ruleFile && inside && !same && below && !negated;
+
+// Storage can also be replaced by a file at an ancestor. Other paths under
+// out remain available to the project.
+public bool ReservedPath(bool workers, bool output, bool top, bool journal)
+    => workers || (output && (top || journal));
+
+// 0 already merged, 1 use the original comparison, 2 recompare against
+// the unique fork to exclude files that were removed only on main.
+public Nat IncomingCode(bool merged, bool based, bool single)
+{
+    if (merged) { return 0; }
+    else
+    {
+        if (based || !single) { return 1; }
+        else { return 2; }
+    }
+}
+
+// 1 nonlocal symbolic ref, 2 changed Git registration, 3 wrong branch.
+// For a different HEAD, verify ancestry before reporting an exact-base
+// mismatch. Only 0 and a successful probe for 4 permit handoff.
+public Nat CheckoutCode(bool localRef, bool stable, bool expected, bool atBase, bool exact)
+{
+    if (!localRef) { return 1; }
+    else
+    {
+        if (!stable) { return 2; }
+        else
+        {
+            if (!expected) { return 3; }
+            else
+            {
+                if (atBase) { return 0; }
+                else
+                {
+                    if (exact) { return 5; }
+                    else { return 4; }
+                }
+            }
+        }
+    }
+}

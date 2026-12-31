@@ -137,16 +137,17 @@ def check_installed(root: Path, source: bytes) -> None:
             owned, path, branch, valid = f"{column:04b}"
             rows.append(f"2 {owned} {disposition} {path} {branch} {valid}\n")
             expected.append(f"{code}\n")
-    for kind, codes in enumerate(
-        (
-            _journal.RESUME,
-            _journal.EDIT,
-            _journal.INSPECT,
-            _journal.REUSE,
-            _journal.PREFIX,
-            _journal.BRANCH,
-        ),
-        4,
+    for kind, codes in (
+        (4, _journal.RESUME),
+        (5, _journal.EDIT),
+        (6, _journal.INSPECT),
+        (7, _journal.REUSE),
+        (8, _journal.PREFIX),
+        (9, _journal.BRANCH),
+        (14, _journal.IGNORE),
+        (15, _journal.RESERVED),
+        (16, _journal.INCOMING),
+        (17, _journal.CHECKOUT),
     ):
         width = len(codes).bit_length() - 1
         for column, code in enumerate(codes):

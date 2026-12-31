@@ -227,8 +227,14 @@ def _reserved_changes(root: Path, base: str, tips: set[str]) -> dict[str, str]:
             tip = name
             seen.add(tip)
             continue
-        parts = name.casefold().split("/")
-        if parts[0] == worktree.DIRECTORY or parts == ["out"] or parts[:2] == ["out", "fanout"]:
+        parts = name.casefold().split("/", 2)
+        if _decision(
+            _journal.RESERVED,
+            parts[0] == worktree.DIRECTORY,
+            parts[0] == "out",
+            len(parts) == 1,
+            len(parts) >= 2 and parts[1] == "fanout",
+        ):
             changed.setdefault(tip, name)
     if seen != tips or "" in changed:
         raise FanoutError("Git could not compare all worker commits with main")
@@ -245,11 +251,12 @@ def _check_merge_paths(root: Path, base: str, lanes: list[retire.LaneRecord]) ->
         # Main may have removed a previously tracked file since the worker forked.
         # Only pay for the ancestry check when a reserved path actually differs.
         ancestor = _git(root, "merge-base", "--all", tip, base)
-        if ancestor == tip:
+        action = worktree._code(
+            _journal.INCOMING, ancestor == tip, ancestor == base, worktree.is_commit_id(ancestor)
+        )
+        if action == "0":
             continue
-        incoming = changed
-        if ancestor != base and worktree.is_commit_id(ancestor):
-            incoming = _reserved_changes(root, ancestor, {tip})
+        incoming = _reserved_changes(root, ancestor, {tip}) if action == "2" else changed
         if tip in incoming:
             raise FanoutError(
                 f"worker {tips[tip].path} tracks a reserved GitFanout path: {incoming[tip]!r}"
@@ -275,11 +282,7 @@ def _digest(target: Path) -> str:
 
 
 def _decision(row: str, *facts: bool) -> bool:
-    """Read a HoldFast truth table in declaration order."""
-    index = 0
-    for fact in facts:
-        index = (index << 1) + fact
-    return row[index] == "1"
+    return worktree._code(row, *facts) == "1"
 
 
 def _check_edits(paths: list[str], message: str | None) -> None:
