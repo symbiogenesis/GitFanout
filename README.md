@@ -239,7 +239,16 @@ of Git's removal. A `removed` receipt blocks a recreated checkout and a
 commit. The host verifies the live identities, ancestry, locks and paths
 before changing the checkout or branch.
 
-Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/8bd2fbfe51a5d79ca1a89ba8dc6bda1641769245)
+[The qualification pin](scripts/holdfast-revision) contains the reviewed
+HoldFast commit, as 40 lowercase hexadecimal digits and a single LF.
+`--qualify` checks the compiler checkout root, revision and cleanliness
+before importing the compiler and again before reporting success.
+To update it, review the new revision, change the pin and both HoldFast
+links here, regenerate the journal data, then rerun qualification and
+the [development checks](#development). Keep a checkout of the pinned
+revision available when newer consumer pins land in HoldFast.
+
+Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/a2e4324b80bf990756b680ef734391a944af3c00)
 with its Python 3.15.3 environment and checked parser set up. The developer
 commands import code from this checkout. Replace `HOLDFAST` with its path.
 After changing the HoldFast rules, run the generator from GitFanout, review
@@ -337,7 +346,7 @@ compiler. The Rocq theorems cover the natural-number predicates only.
 ### Prove the journal decisions
 
 From Linux or WSL, use the trusted checkout's locked Python environment,
-checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/8bd2fbfe51a5d79ca1a89ba8dc6bda1641769245/tools/README.md#native-tooling).
+checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/a2e4324b80bf990756b680ef734391a944af3c00/tools/README.md#native-tooling).
 Run from the GitFanout root with a Linux path for `HOLDFAST`.
 
 ```console

@@ -162,9 +162,37 @@ class QualificationTests(unittest.TestCase):
         ):
             replay.qualify_changes(replay.ROOT, source, lambda _: False)
 
+    def test_qualification_checks_the_compiler_before_import(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root / "scripts").mkdir()
+            pin = root / "scripts" / "holdfast-revision"
+            revision = "a" * 40
+            with (
+                patch.object(replay, "ROOT", root),
+                patch.object(worktree, "_commit_and_paths") as git,
+                patch.object(worktree, "_git", return_value=b"") as status,
+            ):
+                for data in (b"", b"a\n", b"A" * 40 + b"\n", b"a" * 40, b"a" * 40 + b"\r\n"):
+                    pin.write_bytes(data)
+                    with self.assertRaisesRegex(ValueError, "invalid HoldFast"):
+                        replay.qualification_revision(root)
+                git.assert_not_called()
+                pin.write_bytes(revision.encode() + b"\n")
+                for candidate in (("b" * 40, (root,)), (revision, (root.parent,))):
+                    git.return_value = candidate
+                    with self.assertRaisesRegex(ValueError, "requires a HoldFast checkout"):
+                        replay.qualification_revision(root)
+                git.return_value = (revision, (root,))
+                self.assertEqual(replay.qualification_revision(root), revision)
+                status.return_value = b" M tools/compiler.py"
+                with self.assertRaisesRegex(ValueError, "clean HoldFast"):
+                    replay.qualification_revision(root)
+
     def test_qualification_requests_both_proof_and_native_and_stops_on_failure(self) -> None:
         with (
             patch("sys.argv", ["check_holdfast.py", "--holdfast-root", ".", "--qualify"]),
+            patch.object(replay, "qualification_revision", return_value="a" * 40),
             patch.object(replay, "evaluator") as setup,
             patch.object(replay.generate_journal, "verify"),
             patch.object(native_journal, "check_installed"),

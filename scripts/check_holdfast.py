@@ -58,6 +58,25 @@ THEOREMS = (
 )
 
 
+def qualification_revision(root: Path) -> str:
+    """Reject another compiler checkout before importing the toolchain and again at exit."""
+    pin = ROOT / "scripts" / "holdfast-revision"
+    if pin.is_symlink() or not pin.is_file():
+        raise ValueError("missing or redirected HoldFast qualification pin")
+    data = pin.read_bytes()
+    if re.fullmatch(rb"[0-9a-f]{40}\n", data) is None:
+        raise ValueError("invalid HoldFast qualification pin")
+    expected = data[:-1].decode("ascii")
+    head, (top,) = worktree._commit_and_paths(root, "HEAD", "--show-toplevel")
+    if top != root or head != expected:
+        raise ValueError(f"qualification requires a HoldFast checkout at {expected}")
+    if worktree._git(
+        root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"
+    ):
+        raise ValueError("qualification requires a clean HoldFast checkout")
+    return head
+
+
 def audit(gallina: str) -> None:
     """Replay the actual translation and independently specified postconditions in Rocq."""
     ledger = import_module("toolchain.solver_ledger")
@@ -476,6 +495,7 @@ def main() -> int:
     try:
         source = (ROOT / "holdfast" / "Journal.hf").read_bytes()
         root = args.holdfast_root.resolve()
+        revision = qualification_revision(root) if args.qualify else None
         native: dict[bytes, bool] | None = {} if args.native or args.qualify else None
         evaluate = evaluator(root, source, prove=args.prove or args.qualify, native=native)
         if args.qualify and native is not None:
@@ -499,6 +519,9 @@ def main() -> int:
         if native is not None:
             native_journal.check(root, source, native, qualify=args.qualify)
         if args.qualify and not rejected:
+            if qualification_revision(root) != revision:
+                raise ValueError("HoldFast qualification pin changed during replay")
+            print(f"Qualified with HoldFast {revision}.")
             print("HoldFast journal qualification passed.")
     except (
         AssertionError,

@@ -21,6 +21,7 @@ mirror = "LICENSE"
 [exempt]
 "LICENSE" = "Keep the distributed license identical to the text in LICENSES."
 "NOTICE" = "Ship the attribution verbatim."
+"holdfast-revision" = "The qualification pin contains one Git commit and a newline."
 "py.typed" = "Keep the typing marker empty."
 ".lock" = "The resolver generates dependency metadata."
 ".md" = "The REUSE manifest covers Markdown by path."
