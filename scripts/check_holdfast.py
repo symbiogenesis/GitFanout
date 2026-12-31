@@ -40,27 +40,34 @@ PROPERTIES = (
     "IncomingSpec",
     "CheckoutSpec",
     "CheckoutPermission",
+    "PhaseCodes",
+    "BatchSpec",
+    "ResultSpec",
+    "CompletionCounts",
+    "BatchCodeSpec",
+    "DirectDiagnostic",
+    "BatchShape",
+    "RecoverySpec",
+    "RemovePermission",
+    "PrunePermission",
+    "EventCodes",
+    "DispatchSpec",
+    "AdvanceSpec",
+    "KeepEarly",
+    "ReceiptStepSpec",
+    "WidthSpec",
+    "CharacterSpec",
 )
-THEOREMS = (
-    "phase_codes",
-    "batch_spec",
-    "result_spec",
-    "completed_workers",
-    "batch_code_spec",
-    "batch_shape",
-    "direct_diagnostic",
-    "width_spec",
-    "character_spec",
-    "prefix_scan",
-    "recovery_spec",
-    "remove_permission",
-    "prune_permission",
-    "event_codes",
-    "dispatch_spec",
-    "advance_spec",
-    "validation_required",
-    "receipt_step_spec",
-)
+COLLECTIONS = ("CompletedWorkers", "PrefixScan", "ValidationRequired")
+CASES = {
+    "RecoverySpec": (5, 0, 0),
+    "RemovePermission": (5, 0, 0),
+    "PrunePermission": (5, 0, 0),
+    "DispatchSpec": (7, 0),
+    "AdvanceSpec": (7, 6, 0, 0),
+    "KeepEarly": (7, 6, 0, 0),
+    "ReceiptStepSpec": (5, 4),
+}
 
 
 def qualification_revision(root: Path) -> str:
@@ -82,25 +89,24 @@ def qualification_revision(root: Path) -> str:
     return head
 
 
-def audit(gallina: str, properties: str) -> None:
+def audit(gallina: str, properties: str, proof: str) -> None:
     """Replay the actual translation and independently specified postconditions in Rocq."""
     ledger = import_module("toolchain.solver_ledger")
     rocq = import_module("toolchain.rocq_cache")
-    proof = (ROOT / "tests" / "proofs" / "JournalProofs.v").read_bytes()
-    for unit in (gallina, properties, proof.decode("utf-8")):
+    for unit in (gallina, properties, proof):
         ledger.check_kernel_profile(unit)
         if ledger.ledger(unit):
             raise ValueError("unexpected solver assumption in the journal proof")
     axioms, _, _ = rocq.verify_gallina_units(
         [
             ("JournalSource.v", gallina.encode("utf-8")),
-            ("JournalFlags.v", properties.encode("utf-8")),
-            ("JournalProofs.v", proof),
+            ("JournalLaws.v", properties.encode("utf-8")),
+            ("JournalProofs.v", proof.encode("utf-8")),
         ],
-        audit_imports=("JournalProofs", "JournalFlags"),
+        audit_imports=("JournalProofs", "JournalLaws"),
         theorem_refs=[
-            *(f"JournalProof.{name}" for name in THEOREMS),
-            *(f"Flags.{name}" for name in PROPERTIES),
+            *(f"JournalProof.{name}" for name in COLLECTIONS),
+            *(f"Laws.{name}" for name in PROPERTIES),
         ],
         module_name="JournalProof",
         prefix="gitfanout-journal-",
@@ -108,7 +114,7 @@ def audit(gallina: str, properties: str) -> None:
     )
     if axioms:
         raise ValueError(f"unexpected assumptions in the journal proof: {axioms}")
-    count = len(THEOREMS) + len(PROPERTIES)
+    count = len(COLLECTIONS) + len(PROPERTIES)
     print(f"Rocq checked {count} journal theorems without additional axioms.")
 
 
@@ -134,10 +140,24 @@ def evaluator(
         hosted = import_module("toolchain.hosted")
         predicates = (ROOT / "tests" / "proofs" / "JournalProperties.hf").read_bytes()
         checked = pure.check_source(source + b"\n" + predicates)
-        properties = hosted.boolean_proofs(
-            checked, PROPERTIES, source_unit="JournalSource", proof_module="Flags"
+        properties = hosted.predicate_proofs(
+            checked, PROPERTIES, source_unit="JournalSource", proof_module="Laws", cases=CASES
         )
-        audit(checked.translation.gallina, properties)
+        lists = import_module("toolchain.hosted_collections")
+        coverage, summary, trace = COLLECTIONS
+        proof = lists.collection_proofs(
+            checked,
+            (
+                lists.FilterCoverage(coverage, "CompleteBatch", "CompletionCounts"),
+                lists.AnySummary(summary, "Ancestor", "FinalNode", "ScanSummary"),
+                lists.FoldInvariant(trace, "Advance", "Unvalidated", "Early", "KeepEarly"),
+            ),
+            source_unit="JournalSource",
+            property_unit="JournalLaws",
+            property_module="Laws",
+            proof_module="JournalProof",
+        )
+        audit(checked.translation.gallina, properties, proof)
 
     @cache
     def resolve(name: str) -> int:

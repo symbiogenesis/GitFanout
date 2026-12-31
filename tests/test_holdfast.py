@@ -60,13 +60,18 @@ class JournalReplayTests(unittest.TestCase):
             patch.object(replay, "import_module", side_effect=[ledger, rocq]),
             self.assertRaisesRegex(ValueError, "unexpected assumptions"),
         ):
-            replay.audit("translated journal", "translated properties")
+            replay.audit("translated journal", "translated properties", "lifted properties")
         args, options = rocq.verify_gallina_units.call_args
         self.assertEqual(args[0][0], ("JournalSource.v", b"translated journal"))
-        self.assertEqual(args[0][1], ("JournalFlags.v", b"translated properties"))
-        self.assertIn("Flags.CheckoutPermission", options["theorem_refs"])
+        self.assertEqual(args[0][1], ("JournalLaws.v", b"translated properties"))
+        self.assertEqual(args[0][2], ("JournalProofs.v", b"lifted properties"))
+        self.assertIn("Laws.CheckoutPermission", options["theorem_refs"])
+        self.assertIn("Laws.BatchCodeSpec", options["theorem_refs"])
+        self.assertIn("Laws.KeepEarly", options["theorem_refs"])
+        self.assertIn("JournalProof.PrefixScan", options["theorem_refs"])
+        self.assertIn("JournalProof.ValidationRequired", options["theorem_refs"])
         self.assertFalse(options["use_cache"])
-        self.assertIn("JournalProof.completed_workers", options["theorem_refs"])
+        self.assertIn("JournalProof.CompletedWorkers", options["theorem_refs"])
 
     def test_multiple_journals_keep_any_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

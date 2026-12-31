@@ -376,12 +376,13 @@ Run from the GitFanout root with a Linux path for `HOLDFAST`.
 python3 -B scripts/check_holdfast.py --holdfast-root HOLDFAST --prove
 ```
 
-The proof step links the [Boolean properties](tests/proofs/JournalProperties.hf)
+The proof step links the [HoldFast properties](tests/proofs/JournalProperties.hf)
 after the same HoldFast bytes the comparison evaluates. The compiler emits
-a universal theorem for each property. Rocq checks them and the remaining
-[journal theorems](tests/proofs/JournalProofs.v) over unbounded counts,
-lists and traces without the proof cache. The audit checks assumptions
-and runs `rocqchk`.
+universal theorems over Booleans and unbounded natural numbers. Its list
+contracts lift the completion counts, ancestor scan and validation invariant
+to lists and traces of arbitrary length. The audit replays the generated
+units without the proof cache, rejects additional assumptions and runs
+`rocqchk`.
 The theorems fix the phase and disposition codes and characterize both
 acceptance decisions in both directions for all natural numbers and Booleans.
 They also show that a zero diagnostic means acceptance and that preserving
