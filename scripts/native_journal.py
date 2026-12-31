@@ -218,11 +218,11 @@ word gf_insert(unsigned char *backing, word size, word width, word used, int exi
 """
 
 
-def compile_branches(root: Path) -> worktree.BranchInsert:
+def _compile(root: Path, module: str, abi: bytes) -> ctypes.CDLL:
     """Compile once in the trusted Linux HoldFast environment for worktree.configure."""
     compiler = shutil.which("cc")
     if sys.platform != "linux" or compiler is None or ctypes.sizeof(ctypes.c_ulong) != 8:
-        raise ValueError("native branch indexing requires LP64 Linux or WSL and cc")
+        raise ValueError("native GitFanout scans require LP64 Linux or WSL and cc")
     tools = root.resolve() / "tools"
     if not (tools / "toolchain/sync_lowering.py").is_file():
         raise ValueError("missing trusted HoldFast compiler")
@@ -231,22 +231,26 @@ def compile_branches(root: Path) -> worktree.BranchInsert:
         lowering = import_module("toolchain.sync_lowering")
         if lowering.__file__ != str(tools / "toolchain/sync_lowering.py"):
             raise ValueError("a different HoldFast toolchain is loaded")
-        with tempfile.TemporaryDirectory(prefix="gitfanout-refs-") as temp:
-            source = SOURCES / "Branches.hf"
-            emitted = Path(temp) / "branches.c"
-            library = Path(temp) / "branches.so"
+        with tempfile.TemporaryDirectory(prefix="gitfanout-scanner-") as temp:
+            source = SOURCES / f"{module}.hf"
+            emitted = Path(temp) / "scan.c"
+            library = Path(temp) / "scan.so"
             receipt = lowering.lower_file(root.resolve(), source, output_c=emitted)
             body = emitted.read_bytes()
             check_receipt(receipt, source.read_bytes(), body)
             subprocess.run(  # noqa: S603 - trusted compiler, fixed arguments and local source
                 [compiler, "-std=c11", "-O2", "-shared", "-fPIC", "-x", "c", "-", "-o", library],
-                input=body + _BRANCH_ABI,
+                input=body + abi,
                 check=True,
                 timeout=60,
             )
-            native = ctypes.CDLL(str(library)).gf_insert
+            return ctypes.CDLL(str(library))
     finally:
         sys.path.pop(0)
+
+
+def compile_branches(root: Path) -> worktree.BranchInsert:
+    native = _compile(root, "Branches", _BRANCH_ABI).gf_insert
     native.argtypes = [ctypes.POINTER(ctypes.c_ubyte), *([ctypes.c_ulong] * 3), ctypes.c_int]
     native.restype = ctypes.c_ulong
 
@@ -257,3 +261,62 @@ def compile_branches(root: Path) -> worktree.BranchInsert:
         return int(native(ctypes.byref(backing), len(data), width, used, existing))
 
     return insert
+
+
+_CHANGE_ABI = b"""
+#include <limits.h>
+_Static_assert(ULONG_MAX == 18446744073709551615UL, "HoldFast requires LP64");
+typedef unsigned long word;
+word gf_changes(unsigned char *backing, word size, word output, word bytes, word width) {
+    if (output > size || bytes > size - output || size - output - bytes < 23) return 0;
+    word ids = output + bytes;
+    word tail = size - 23;
+    struct holdfast_span_byte data = {0UL, 0UL, output, 1, 1, 1};
+    struct holdfast_span_byte stream = {output, output, bytes, 1, 1, 0};
+    struct holdfast_span_byte tips = {ids, ids, tail - ids, 1, 1, 0};
+    struct holdfast_span_byte names = {tail, tail, 23UL, 1, 1, 0};
+    word cursor = 0;
+    while (cursor <= bytes) {
+        word next = Scan(backing, &data, &stream, &tips, &names, width, cursor);
+        if (next <= cursor || next > bytes + 1) return 0;
+        cursor = next;
+    }
+    return 1;
+}
+"""
+
+
+def compile_changes(root: Path) -> worktree.ChangeScan:
+    """Bind the diff-tree scanner to an ordered vector of full Git IDs."""
+    from gitfanout import worktree
+
+    if (
+        sys.getfilesystemencoding() != "utf-8"
+        or sys.getfilesystemencodeerrors() != "surrogateescape"
+    ):
+        raise ValueError("native Git path comparison requires UTF-8 with surrogateescape")
+    native = _compile(root, "Changes", _CHANGE_ABI).gf_changes
+    native.argtypes = [ctypes.POINTER(ctypes.c_ubyte), *([ctypes.c_ulong] * 4)]
+    native.restype = ctypes.c_ulong
+
+    def scan(raw: bytes, tips: tuple[str, ...]) -> bytes:
+        if not tips or len(raw) > 0xFFFF_FFFF:
+            return b""
+        width = len(tips[0])
+        if (
+            len(tips) * width > 0xFFFF_FFFF
+            or any(len(tip) != width or not worktree.is_commit_id(tip) for tip in tips)
+            or any(tip >= tips[i + 1] for i, tip in enumerate(tips[:-1]))
+        ):
+            return b""
+        size = 9 * len(tips)
+        frame = bytearray(size + 4)
+        frame.extend(raw)
+        frame.extend("".join(tips).encode("ascii"))
+        frame.extend(b".worktreesoutout/fanout")
+        data = ctypes.c_ubyte.from_buffer(frame)
+        if native(ctypes.byref(data), len(frame), size + 4, len(raw), width) != 1:
+            return b""
+        return bytes(memoryview(frame)[:size])
+
+    return scan

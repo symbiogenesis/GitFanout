@@ -193,17 +193,18 @@ over a prefix conflict, even when existing names collide after case folding.
 Each accepted proposal reserves its name for the rest of the batch. Planning
 visits only the proposed name's components after indexing the existing refs.
 
-On LP64 Linux or WSL a project can instead run [the complete byte trie](holdfast/Branches.hf)
-in HoldFast. From the GitFanout source checkout, with `src` on `PYTHONPATH` and
-the trusted HoldFast environment described below, configure the worktree
-adapter once before creating any lanes.
+LP64 Linux and WSL can run both the [byte trie](holdfast/Branches.hf) and
+the [merge path scanner](holdfast/Changes.hf) in HoldFast. From the GitFanout
+source checkout, with `src` on `PYTHONPATH` and the trusted HoldFast environment
+described below, configure either or both adapters at process startup.
 
 ```python
 from pathlib import Path
 from gitfanout import worktree
-from scripts.native_journal import compile_branches
+from scripts.native_journal import compile_branches, compile_changes
 
-worktree.configure(insert_branch=compile_branches(Path("HOLDFAST")))
+compiler = Path("HOLDFAST")
+worktree.configure(insert_branch=compile_branches(compiler), scan_changes=compile_changes(compiler))
 ```
 
 The adapter verifies the lowering receipt and compiles in a temporary
@@ -215,6 +216,16 @@ byte prefix costs ten bytes. Four-byte links limit storage to 4 GiB minus
 one byte, including headroom for the entire next name. Invalid storage
 aborts planning before checkout creation. Keep the portable default on
 other platforms and in source caches without the compiler.
+
+For merge checks, one `git diff-tree` process still handles the batch. The
+native scanner reads its NUL-delimited bytes directly and looks up candidate
+headers by binary search in the sorted full commit IDs. It retains the first
+protected path per tip, even when Git repeats a header. A missing comparison
+or a protected path without a preceding tip stops the merge. The host decodes
+only the matching paths and preserves their original order. The adapter
+requires UTF-8 with surrogate escape. Streams larger than 4 GiB minus one byte
+use the portable reader. The caller supplies a zeroed buffer with nine bytes
+per tip and four bytes for the current header.
 
 The [manager](src/gitfanout/manager.py) validates the schema, parses commit
 IDs and gathers path, branch and ownership facts. It compares counts
@@ -256,7 +267,7 @@ links here, regenerate the journal data, then rerun qualification and
 the [development checks](#development). Keep a checkout of the pinned
 revision available when newer consumer pins land in HoldFast.
 
-Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/8777cebefca277d6eb59bd00e19e44c57b036007)
+Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/3725a0f9d89cb47565adf6a8ee0dd14e4cbc0131)
 with its Python 3.15.3 environment and checked parser set up. The developer
 commands import code from this checkout. Replace `HOLDFAST` with its path.
 After changing the HoldFast rules, run the generator from GitFanout, review
@@ -355,7 +366,7 @@ compiler. The Rocq theorems cover the natural-number predicates only.
 ### Prove the journal decisions
 
 From Linux or WSL, use the trusted checkout's locked Python environment,
-checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/8777cebefca277d6eb59bd00e19e44c57b036007/tools/README.md#native-tooling).
+checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/3725a0f9d89cb47565adf6a8ee0dd14e4cbc0131/tools/README.md#native-tooling).
 Run from the GitFanout root with a Linux path for `HOLDFAST`.
 
 ```console
@@ -405,8 +416,12 @@ Qualification separately compares the native byte trie and the portable
 index to a pairwise scan, checks that failed insertions preserve prior
 reservations and exercises all nonzero sibling labels, short frames and
 a cyclic sibling list. Rocq also checks the translated insertion routine
-and its five span restoration obligations. Correctness of branch matching
-and allocation relies on the differential tests.
+and its five span restoration obligations. The same audit checks the change scanner
+and its five span restoration obligations. Replay checks both object ID
+widths, duplicate and missing headers, invalid UTF-8, every nonzero byte
+at each position in the protected names and the non-ASCII Unicode case
+folds relevant to those names. Correctness of the scans relies on these
+differential tests.
 
 The proofs cover the translated predicates. The Python reader, projection
 of JSON to facts, HoldFast translation and actual filesystem operations

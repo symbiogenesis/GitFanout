@@ -139,6 +139,7 @@ def _executable(name: str = "git") -> str:
 
 
 type BranchInsert = Callable[[bytearray, int, int, bool], int]
+type ChangeScan = Callable[[bytes, tuple[str, ...]], bytes]
 
 
 @dataclass(slots=True)
@@ -148,6 +149,7 @@ class _Hooks:
     git_env: Callable[[Path], Mapping[str, str]] = _git_overlay
     git_executable: Callable[[], str] = _executable
     insert_branch: BranchInsert | None = None
+    scan_changes: ChangeScan | None = None
 
 
 _hooks = _Hooks()
@@ -160,6 +162,7 @@ def configure(
     git_env: Callable[[Path], Mapping[str, str]] = _git_overlay,
     git_executable: Callable[[], str] = _executable,
     insert_branch: BranchInsert | None = None,
+    scan_changes: ChangeScan | None = None,
 ) -> None:
     """Install a project's process-wide callbacks at startup. No arguments restores defaults."""
     _hooks.discover = find_root
@@ -167,6 +170,7 @@ def configure(
     _hooks.git_env = git_env
     _hooks.git_executable = git_executable
     _hooks.insert_branch = insert_branch
+    _hooks.scan_changes = scan_changes
 
 
 def find_root() -> Path:

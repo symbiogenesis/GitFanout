@@ -17,7 +17,7 @@ if __name__ == "__main__":
     checkout = Path(__file__).resolve().parents[1]
     sys.path[:0] = [str(checkout / "src"), str(checkout)]
 
-from gitfanout import retire, worktree
+from gitfanout import manager, retire, worktree
 from gitfanout._local import Local
 from gitfanout.atomic import read_json, write_json
 from gitfanout.manager import FanoutError
@@ -375,40 +375,42 @@ def qualify_recovery(root: Path, source: bytes) -> None:
     )
 
 
-def audit_branches(root: Path) -> None:
-    """Check the translated insertion routine and the five span restoration obligations."""
+def audit_scanner(root: Path, module: str, operation: str) -> None:
+    """Check a translated scanner and the five span restoration obligations."""
     lowering = import_module("toolchain.sync_lowering")
     ledger = import_module("toolchain.solver_ledger")
     rocq = import_module("toolchain.rocq_cache")
-    source = (ROOT / "holdfast/Branches.hf").read_bytes()
+    source = (ROOT / f"holdfast/{module}.hf").read_bytes()
     parser = lowering.holdfast_parser
     with parser.cached_build(root) as compiled:
         parsed = parser.parse_source(compiled, source, surface=True)
     gallina = lowering.holdfast_elaborate.elaborate(source, parsed).gallina
     ledger.check_kernel_profile(gallina)
     if ledger.ledger(gallina):
-        raise ValueError("unexpected solver assumptions in the branch index")
-    names = re.findall(r"^Definition (holdfast_d[0-9]+_Insert) :", gallina, re.MULTILINE)
+        raise ValueError("unexpected solver assumptions in the scanner")
+    names = re.findall(rf"^Definition (holdfast_d[0-9]+_{operation}) :", gallina, re.MULTILINE)
     if len(names) != 1:
-        raise ValueError("expected one translated branch insertion function")
-    entry = f"HoldFast_Branches.{names[0]}"
+        raise ValueError(f"expected one translated {operation} function")
+    entry = f"HoldFast_{module}.{names[0]}"
     properties = ("Base", "Length", "Tag", "PermRead", "PermWrite")
     axioms, _, _ = rocq.verify_gallina_units(
-        [("BranchSource.v", gallina.encode())],
-        audit_imports=("BranchSource",),
+        [("ScanSource.v", gallina.encode())],
+        audit_imports=("ScanSource",),
         theorem_refs=[entry, *(f"{entry}_restores_0_{field}" for field in properties)],
-        module_name="HoldFast_Branches",
-        prefix="gitfanout-branches-",
+        module_name=f"HoldFast_{module}",
+        prefix="gitfanout-scanner-",
         use_cache=False,
     )
     if axioms:
-        raise ValueError(f"unexpected branch assumptions: {axioms}")
-    print(f"Rocq checked insertion and span restoration for {hashlib.sha256(source).hexdigest()}.")
+        raise ValueError(f"unexpected {module} assumptions: {axioms}")
+    print(
+        f"Rocq checked {operation} and span restoration for {hashlib.sha256(source).hexdigest()}."
+    )
 
 
 def qualify_branches(root: Path) -> None:
     """Compare evolving branch sets, including failed proposals, with a pairwise oracle."""
-    audit_branches(root)
+    audit_scanner(root, "Branches", "Insert")
     insert = native_journal.compile_branches(root)
     pool = ("Work", "work/a", "WORK/A/b", "work/ab", "Straße/tip", "main", "x/\udcff")
     names = (
@@ -489,6 +491,80 @@ def qualify_branches(root: Path) -> None:
     print(f"Native branch trie matched {count} proposals and all 255 siblings.")
 
 
+def qualify_diff(root: Path) -> None:
+    """Compare the compiled diff-tree scanner with complete-path decisions."""
+    audit_scanner(root, "Changes", "Scan")
+    scan = native_journal.compile_changes(root)
+    prefixes = (".worktrees", "out", "out/fanout")
+    folds = {
+        i: chr(i).casefold()
+        for i in range(128, 0x110000)
+        if any(chr(i).casefold() in word for word in prefixes)
+    }
+    if folds != {0x17F: "s", 0x212A: "k"}:
+        raise ValueError("unexpected non-ASCII case folds in protected names")
+    tested = 0
+
+    def replay(raw: bytes, tips: tuple[str, ...], expected: dict[str, str] | None) -> None:
+        nonlocal tested
+        frame = scan(raw, tips)
+        for read in (
+            lambda: manager._portable_changes(raw, set(tips)),
+            lambda: manager._change_rows(raw, tips, frame),
+        ):
+            try:
+                actual = read()
+            except FanoutError:
+                if expected is not None:
+                    raise
+            else:
+                if expected is None or list(actual.items()) != list(expected.items()):
+                    raise ValueError(f"unexpected diff-tree comparison for {raw[:100]!r}")
+        tested += 1
+
+    for width in (40, 64):
+        tips = tuple(f"{i:0{width}x}" for i in range(257))
+        headers = tuple(tip.encode("ascii") for tip in tips)
+        stream = b"\0".join(reversed(headers))
+        replay(stream, tips, {})
+        replay(stream[width + 1 :], tips, None)
+        replay(b"out\0" + stream, tips, None)
+        replay(
+            stream + b"\0out/\0" + headers[0] + b"\0out/fanout\0" + headers[0] + b"\0out",
+            tips,
+            {tips[0]: "out/fanout"},
+        )
+        marked = ".wor\u212atree\u017f/a\nfile"
+        replay(
+            stream
+            + b"\0"
+            + headers[-1]
+            + b"\0"
+            + marked.encode()
+            + b"\0"
+            + headers[1]
+            + b"\0OUT/FANOUT/log\0",
+            tips,
+            {tips[-1]: marked, tips[1]: "OUT/FANOUT/log"},
+        )
+        paths = [b"out/fanout/" + b"x" * (width - 11), b".worktrees/\xff", b"out/fanout-old"]
+        for word in prefixes:
+            raw = word.encode()
+            for index in range(len(raw)):
+                paths.extend(raw[:index] + bytes([i]) + raw[index + 1 :] for i in range(1, 256))
+        for path in paths:
+            name = path.decode("utf-8", errors="surrogateescape")
+            folded = name.casefold()
+            protected = folded in prefixes or folded.startswith((".worktrees/", "out/fanout/"))
+            replay(
+                headers[0] + b"\0" + path + b"\0", tips[:1], {tips[0]: name} if protected else {}
+            )
+        for invalid in (tips[::-1], (tips[0], tips[0]), (tips[0], "f" * (104 - width))):
+            if scan(stream, invalid):
+                raise ValueError("accepted an unordered, duplicate or mixed-width tip table")
+    print(f"Native diff-tree scan matched {tested} streams and all Unicode case folds.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
@@ -529,6 +605,7 @@ def main() -> int:
             qualify_changes(root, source, evaluate)
             qualify_recovery(root, source)
             qualify_branches(root)
+            qualify_diff(root)
         results = [compare(case, SAMPLE, evaluate) for case in samples()]
         print(f"HoldFast and GitFanout agree on {len(results)} journals ({sum(results)} accepted).")
         rejected = False

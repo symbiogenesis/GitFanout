@@ -201,6 +201,7 @@ def _reserved_changes(root: Path, base: str, tips: set[str]) -> dict[str, str]:
     """Find one changed GitFanout path per affected tip in a single Git process."""
     # With commit pairs, diff-tree treats the second as the parent of the first.
     # --always emits a header even for empty diffs. Missing objects can be skipped.
+    ordered = tuple(sorted(tips))
     raw = worktree._git(
         root,
         "diff-tree",
@@ -216,8 +217,39 @@ def _reserved_changes(root: Path, base: str, tips: set[str]) -> dict[str, str]:
         "--",
         f":(icase){worktree.DIRECTORY}",
         ":(icase)out",
-        stdin="".join(f"{tip} {base}\n" for tip in sorted(tips)).encode("ascii"),
+        stdin="".join(f"{tip} {base}\n" for tip in ordered).encode("ascii"),
     )
+    scan = worktree._hooks.scan_changes
+    if scan is not None and ordered and len(raw) <= 0xFFFF_FFFF:
+        return _change_rows(raw, ordered, scan(raw, ordered))
+    return _portable_changes(raw, tips)
+
+
+def _change_rows(raw: bytes, tips: tuple[str, ...], frame: bytes) -> dict[str, str]:
+    """Decode only reported paths, preserving Git's order across repeated headers."""
+    import struct
+
+    count = len(tips)
+    if len(frame) != 9 * count:
+        raise FanoutError("Git could not compare all worker commits with main")
+    rows: list[tuple[int, str, str]] = []
+    for index, tip in enumerate(tips):
+        if frame[index] == 1:
+            continue
+        start, stop = struct.unpack_from("<II", frame, count + 8 * index)
+        if (
+            frame[index] != 2
+            or not 0 < start < stop <= len(raw)
+            or raw[start - 1] != 0
+            or (stop < len(raw) and raw[stop] != 0)
+            or raw.find(b"\0", start, stop) >= 0
+        ):
+            raise FanoutError("invalid HoldFast change record")
+        rows.append((start, tip, os.fsdecode(raw[start:stop])))
+    return {tip: name for _, tip, name in sorted(rows)}
+
+
+def _portable_changes(raw: bytes, tips: set[str]) -> dict[str, str]:
     seen: set[str] = set()
     changed: dict[str, str] = {}
     tip = ""
