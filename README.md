@@ -267,7 +267,7 @@ links here, regenerate the journal data, then rerun qualification and
 the [development checks](#development). Keep a checkout of the pinned
 revision available when newer consumer pins land in HoldFast.
 
-Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/3725a0f9d89cb47565adf6a8ee0dd14e4cbc0131)
+Use a trusted [HoldFast checkout](https://github.com/symbiogenesis/HoldFast/tree/4d509bb3060308fb479d4e116a33bc119401b431)
 with its Python 3.15.3 environment and checked parser set up. The developer
 commands import code from this checkout. Replace `HOLDFAST` with its path.
 After changing the HoldFast rules, run the generator from GitFanout, review
@@ -366,7 +366,7 @@ compiler. The Rocq theorems cover the natural-number predicates only.
 ### Prove the journal decisions
 
 From Linux or WSL, use the trusted checkout's locked Python environment,
-checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/3725a0f9d89cb47565adf6a8ee0dd14e4cbc0131/tools/README.md#native-tooling).
+checked parser and [Rocq switch](https://github.com/symbiogenesis/HoldFast/blob/4d509bb3060308fb479d4e116a33bc119401b431/tools/README.md#native-tooling).
 Run from the GitFanout root with a Linux path for `HOLDFAST`.
 
 ```console
