@@ -489,15 +489,26 @@ class Manager[B: Batch]:
 
     def _validated(self, value: dict[str, object], path: Path, root: Path) -> B:
         """Check new and persisted batches at the same boundary before use."""
-        if type(value.get("version")) is not int or value["version"] != 1:
+        header = worktree._code(
+            _journal.HEADER,
+            type(value.get("version")) is int and value["version"] == 1,
+            value.get("root") == str(root),
+            value.get("batch") == path.parent.name,
+            "policy" in value,
+            value.get("policy") == self.policy,
+            self.policy != "gitfanout",
+            worktree.is_commit_id(value.get("base")),
+            value.get("branch") == "main",
+        )
+        if header == "1":
             raise ValueError("unsupported fanout journal")
-        if value.get("root") != str(root) or value.get("batch") != path.parent.name:
+        if header == "2":
             raise ValueError("journal belongs to a different integration checkout or batch")
-        if value.get("policy", None if self.policy == "gitfanout" else self.policy) != self.policy:
+        if header == "3":
             raise ValueError("journal belongs to a different validation policy")
-        if not worktree.is_commit_id(value.get("base")):
+        if header == "4":
             raise FanoutError("invalid local base")
-        if value.get("branch") != "main":
+        if header != "0":
             raise FanoutError("invalid batch branch")
         phase = self._phase(value.get("status"))
         for key in ("revision", "validated_revision"):

@@ -60,13 +60,18 @@ class JournalReplayTests(unittest.TestCase):
             patch.object(replay, "import_module", side_effect=[ledger, rocq]),
             self.assertRaisesRegex(ValueError, "unexpected assumptions"),
         ):
-            replay.audit("translated journal", "translated properties")
+            replay.audit("translated journal", "translated properties", "lifted properties")
         args, options = rocq.verify_gallina_units.call_args
         self.assertEqual(args[0][0], ("JournalSource.v", b"translated journal"))
-        self.assertEqual(args[0][1], ("JournalFlags.v", b"translated properties"))
-        self.assertIn("Flags.CheckoutPermission", options["theorem_refs"])
+        self.assertEqual(args[0][1], ("JournalLaws.v", b"translated properties"))
+        self.assertEqual(args[0][2], ("JournalProofs.v", b"lifted properties"))
+        self.assertIn("Laws.CheckoutPermission", options["theorem_refs"])
+        self.assertIn("Laws.BatchCodeSpec", options["theorem_refs"])
+        self.assertIn("Laws.KeepEarly", options["theorem_refs"])
+        self.assertIn("JournalProof.PrefixScan", options["theorem_refs"])
+        self.assertIn("JournalProof.ValidationRequired", options["theorem_refs"])
         self.assertFalse(options["use_cache"])
-        self.assertIn("JournalProof.completed_workers", options["theorem_refs"])
+        self.assertIn("JournalProof.CompletedWorkers", options["theorem_refs"])
 
     def test_multiple_journals_keep_any_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -233,6 +238,14 @@ class QualificationTests(unittest.TestCase):
 
 
 class InstalledJournalTests(unittest.TestCase):
+    def test_header_projection_checks_error_order_and_legacy_policy(self) -> None:
+        self.assertEqual(replay.check_headers(replay.ROOT, replay.SAMPLE), 256)
+        with (
+            patch.object(_journal, "HEADER", "0" * 256),
+            self.assertRaisesRegex(ValueError, "journal header diagnostic"),
+        ):
+            replay.check_headers(replay.ROOT, replay.SAMPLE)
+
     def test_all_installed_cells_against_independent_decisions(self) -> None:
         source = (replay.ROOT / "src" / "holdfast" / "Journal.hf").read_bytes()
         self.assertEqual(_journal.SOURCE_SHA256, hashlib.sha256(source).hexdigest())

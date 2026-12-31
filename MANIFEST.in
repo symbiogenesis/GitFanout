@@ -6,7 +6,6 @@ include scripts/holdfast-revision
 include src/holdfast/Journal.hf
 include src/holdfast/Branches.hf
 include src/holdfast/Changes.hf
-include tests/proofs/JournalProofs.v
 include tests/proofs/JournalProperties.hf
 include scripts/native_journal.py
 include scripts/journal_cases.py

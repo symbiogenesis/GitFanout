@@ -307,6 +307,32 @@ public bool NameChar(bool oid, bool boundary, Nat code)
     }
 }
 
+// Report the first invalid field in wire order. A historical project
+// journal can omit its policy. A present policy must always match.
+public Nat HeaderCode(bool version, bool checkout, bool batch, bool supplied,
+                      bool matches, bool delegated, bool base, bool mainBranch)
+{
+    let valid = (supplied && matches) || (!supplied && delegated);
+    if (!version) { return 1; }
+    else
+    {
+        if (!checkout || !batch) { return 2; }
+        else
+        {
+            if (!valid) { return 3; }
+            else
+            {
+                if (!base) { return 4; }
+                else
+                {
+                    if (!mainBranch) { return 5; }
+                    else { return 0; }
+                }
+            }
+        }
+    }
+}
+
 // Protocol for replaying packed decision rows. The caller parses each
 // field as a u32. Reject malformed flags, padding and diagnostic codes.
 public const Nat Rejected = 255;
@@ -451,7 +477,16 @@ public Nat PackedRow(Nat kind, Nat a, Nat b, Nat c, Nat d, Nat e)
             {
                 return Verdict(NameWidth(a == 1, b));
             }
-            else { return Rejected; }
+            else
+            {
+                if (kind == 21 && a <= 3 && b <= 3 && c <= 3 && d <= 3 && e == 0)
+                {
+                    let header = HeaderCode(a >= 2, a % 2 == 1, b >= 2, b % 2 == 1,
+                                            c >= 2, c % 2 == 1, d >= 2, d % 2 == 1);
+                    return CheckedCode(header, 5);
+                }
+                else { return Rejected; }
+            }
         }
     }
 }

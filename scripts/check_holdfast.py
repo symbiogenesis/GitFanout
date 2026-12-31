@@ -40,27 +40,35 @@ PROPERTIES = (
     "IncomingSpec",
     "CheckoutSpec",
     "CheckoutPermission",
+    "PhaseCodes",
+    "BatchSpec",
+    "ResultSpec",
+    "CompletionCounts",
+    "BatchCodeSpec",
+    "DirectDiagnostic",
+    "BatchShape",
+    "RecoverySpec",
+    "RemovePermission",
+    "PrunePermission",
+    "EventCodes",
+    "DispatchSpec",
+    "AdvanceSpec",
+    "KeepEarly",
+    "ReceiptStepSpec",
+    "WidthSpec",
+    "CharacterSpec",
+    "HeaderSpec",
 )
-THEOREMS = (
-    "phase_codes",
-    "batch_spec",
-    "result_spec",
-    "completed_workers",
-    "batch_code_spec",
-    "batch_shape",
-    "direct_diagnostic",
-    "width_spec",
-    "character_spec",
-    "prefix_scan",
-    "recovery_spec",
-    "remove_permission",
-    "prune_permission",
-    "event_codes",
-    "dispatch_spec",
-    "advance_spec",
-    "validation_required",
-    "receipt_step_spec",
-)
+COLLECTIONS = ("CompletedWorkers", "PrefixScan", "ValidationRequired")
+CASES = {
+    "RecoverySpec": (5, 0, 0),
+    "RemovePermission": (5, 0, 0),
+    "PrunePermission": (5, 0, 0),
+    "DispatchSpec": (7, 0),
+    "AdvanceSpec": (7, 6, 0, 0),
+    "KeepEarly": (7, 6, 0, 0),
+    "ReceiptStepSpec": (5, 4),
+}
 
 
 def qualification_revision(root: Path) -> str:
@@ -82,25 +90,24 @@ def qualification_revision(root: Path) -> str:
     return head
 
 
-def audit(gallina: str, properties: str) -> None:
+def audit(gallina: str, properties: str, proof: str) -> None:
     """Replay the actual translation and independently specified postconditions in Rocq."""
     ledger = import_module("toolchain.solver_ledger")
     rocq = import_module("toolchain.rocq_cache")
-    proof = (ROOT / "tests" / "proofs" / "JournalProofs.v").read_bytes()
-    for unit in (gallina, properties, proof.decode("utf-8")):
+    for unit in (gallina, properties, proof):
         ledger.check_kernel_profile(unit)
         if ledger.ledger(unit):
             raise ValueError("unexpected solver assumption in the journal proof")
     axioms, _, _ = rocq.verify_gallina_units(
         [
             ("JournalSource.v", gallina.encode("utf-8")),
-            ("JournalFlags.v", properties.encode("utf-8")),
-            ("JournalProofs.v", proof),
+            ("JournalLaws.v", properties.encode("utf-8")),
+            ("JournalProofs.v", proof.encode("utf-8")),
         ],
-        audit_imports=("JournalProofs", "JournalFlags"),
+        audit_imports=("JournalProofs", "JournalLaws"),
         theorem_refs=[
-            *(f"JournalProof.{name}" for name in THEOREMS),
-            *(f"Flags.{name}" for name in PROPERTIES),
+            *(f"JournalProof.{name}" for name in COLLECTIONS),
+            *(f"Laws.{name}" for name in PROPERTIES),
         ],
         module_name="JournalProof",
         prefix="gitfanout-journal-",
@@ -108,7 +115,7 @@ def audit(gallina: str, properties: str) -> None:
     )
     if axioms:
         raise ValueError(f"unexpected assumptions in the journal proof: {axioms}")
-    count = len(THEOREMS) + len(PROPERTIES)
+    count = len(COLLECTIONS) + len(PROPERTIES)
     print(f"Rocq checked {count} journal theorems without additional axioms.")
 
 
@@ -134,10 +141,24 @@ def evaluator(
         hosted = import_module("toolchain.hosted")
         predicates = (ROOT / "tests" / "proofs" / "JournalProperties.hf").read_bytes()
         checked = pure.check_source(source + b"\n" + predicates)
-        properties = hosted.boolean_proofs(
-            checked, PROPERTIES, source_unit="JournalSource", proof_module="Flags"
+        properties = hosted.predicate_proofs(
+            checked, PROPERTIES, source_unit="JournalSource", proof_module="Laws", cases=CASES
         )
-        audit(checked.translation.gallina, properties)
+        lists = import_module("toolchain.hosted_collections")
+        coverage, summary, trace = COLLECTIONS
+        proof = lists.collection_proofs(
+            checked,
+            (
+                lists.FilterCoverage(coverage, "CompleteBatch", "CompletionCounts"),
+                lists.AnySummary(summary, "Ancestor", "FinalNode", "ScanSummary"),
+                lists.FoldInvariant(trace, "Advance", "Unvalidated", "Early", "KeepEarly"),
+            ),
+            source_unit="JournalSource",
+            property_unit="JournalLaws",
+            property_module="Laws",
+            proof_module="JournalProof",
+        )
+        audit(checked.translation.gallina, properties, proof)
 
     @cache
     def resolve(name: str) -> int:
@@ -262,11 +283,56 @@ def samples() -> Iterator[dict[str, object]]:
         }
 
 
+def check_headers(root: Path, path: Path) -> int:
+    """Exercise field projection and the original first-error order, including omitted policy."""
+
+    class Project(manager.Manager[manager.Batch]):
+        policy = "project"
+
+    _, _, sample = next(journal_cases.mixed_journals(root))
+    total = 0
+    location = "journal belongs to a different integration checkout or batch"
+    for reader in (Local([]), Project()):
+        errors = (
+            ("version", True, "unsupported fanout journal"),
+            ("root", "other", location),
+            ("batch", "different", location),
+            ("policy", None, "journal belongs to a different validation policy"),
+            ("base", "invalid", "invalid local base"),
+            ("branch", "topic", "invalid batch branch"),
+        )
+        for alternate, *bad in product((False, True), repeat=7):
+            case = {**sample, "policy": reader.policy}
+            expected = ""
+            for changed, (key, value, message) in zip(bad, errors, strict=True):
+                invalid = changed
+                if alternate and key == "policy":
+                    if invalid:
+                        case[key] = "other"
+                    else:
+                        del case[key]
+                        invalid = isinstance(reader, Local)
+                elif invalid:
+                    case[key] = value
+                if invalid and not expected:
+                    expected = message
+            actual = ""
+            try:
+                reader._validated(case, path, root)
+            except ValueError as exc:
+                actual = str(exc)
+            if actual != expected:
+                raise ValueError(f"journal header diagnostic {actual!r}, expected {expected!r}")
+            total += 1
+    return total
+
+
 def qualify_journals(evaluate: Callable[[Decision], object]) -> None:
     """Run known-answer JSON controls with the standalone reader and the same evaluator."""
     with tempfile.TemporaryDirectory(prefix="gitfanout-qualification-") as name:
         root = Path(name).resolve()
         path = root / "out" / "fanout" / "sample" / "state.json"
+        print(f"Validated {check_headers(root, path)} journal header combinations.")
         outcomes: dict[str, bool] = {}
         for label, expected, case in journal_cases.mixed_journals(root):
             write_json(path, case)
@@ -375,6 +441,14 @@ def qualify_recovery(root: Path, source: bytes) -> None:
             b"20 0 80 0 0 0",
             True,
             False,
+        ),
+        (
+            b"!supplied && delegated",
+            b"!supplied",
+            "HeaderCode(true, true, true, false, false, false, true, true)",
+            b"21 3 2 0 3 0",
+            3,
+            0,
         ),
     )
     for guard, replacement, call, row, original, modified in controls:

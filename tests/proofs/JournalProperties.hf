@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Linked after the declarations of Journal.hf for proof replay only.
-// Each property must reduce to true for every combination of its flags.
+// Each property must reduce to true for all natural numbers and flags.
 
 public bool ResumeSpec(bool done, bool same)
     => CanResume(done, same) == (done || same);
@@ -81,4 +81,221 @@ public bool CheckoutPermission(bool local, bool stable, bool expected, bool base
     let code = CheckoutCode(local, stable, expected, base, exact);
     return (code == 0 || (code == 4 && ancestor)) ==
            (local && stable && expected && (base || (!exact && ancestor)));
+}
+
+// Unbounded counts and codes. Zero diagnoses acceptance, including in a
+// journal with the legacy phase or project-specific revision validation.
+public bool PhaseCodes()
+    => Initialized == 1 && Integrating == 2 && Integrated == 3 &&
+       Retiring == 4 && Complete == 5 && Retired == 1 && Retained == 2;
+
+public bool BatchSpec(Nat phase, bool agree, Nat workers, Nat results, Nat known)
+    => AcceptBatch(phase, agree, workers, results, known) ==
+       (results == known && results <= workers &&
+        ((phase >= 1 && phase <= 3 && results == 0) ||
+         (phase == 4 && agree) ||
+         (phase == 5 && agree && results == workers)));
+
+public bool ResultSpec(bool batchOwned, Nat disposition, bool path, bool branch, bool valid)
+{
+    let accept = AcceptResult(batchOwned, disposition, path, branch, valid);
+    if (batchOwned) { return accept == (path && branch && disposition == 1 && valid); }
+    else { return accept == (path && branch && disposition == 2); }
+}
+
+public bool CompleteBatch(bool agree, Nat workers, Nat results, Nat known)
+    => AcceptBatch(Complete, agree, workers, results, known);
+
+// FilterCoverage lifts this law to any list of distinct workers and
+// any accurate membership test for the keys of the results map.
+public bool CompletionCounts(bool agree, Nat workers, Nat results, Nat known)
+    => !CompleteBatch(agree, workers, results, known) ||
+       (agree && workers == results && workers == known);
+
+public bool BatchCodeSpec(Nat phase, bool delegated, bool agreed, Nat workers, Nat results, Nat known)
+{
+    let accept = BatchCode(phase, delegated, agreed, workers, results, known) == 0;
+    if (phase == 6)
+    {
+        return accept == AcceptBatch(1, delegated || agreed, workers, results, known);
+    }
+    else
+    {
+        return accept == AcceptBatch(phase, delegated || agreed, workers, results, known);
+    }
+}
+
+public bool DirectDiagnostic(Nat phase, bool delegated, bool agreed, Nat w, Nat r, Nat k)
+    => ShapeCode(phase, delegated, agreed, r == 0, r == k, r <= w, r == w) ==
+       BatchCode(phase, delegated, agreed, w, r, k);
+
+public bool BatchShape(Nat phase, bool delegated, bool agreed, Nat w, Nat r, Nat k,
+                       Nat x, Nat y, Nat z)
+{
+    let same = ((r == 0) == (y == 0)) && ((r == k) == (y == z)) &&
+               ((r <= w) == (y <= x)) && ((r == w) == (y == x));
+    return !same || ((BatchCode(phase, delegated, agreed, w, r, k) == 0) ==
+                     (BatchCode(phase, delegated, agreed, x, y, z) == 0));
+}
+
+// Scan all ancestor components before consulting the final node.
+// AnySummary compares the fold with a single "any ancestor" test.
+public bool Ancestor(bool blocked, bool here)
+    => PrefixCode(blocked, here, true, false) == 2;
+
+public Nat FinalNode(bool blocked, bool occupied, bool below)
+    => PrefixCode(blocked, occupied, below, true);
+
+public Nat ScanSummary(bool blocked, bool occupied, bool below)
+{
+    if (occupied) { return 1; }
+    else
+    {
+        if (blocked || below) { return 2; }
+        else { return 0; }
+    }
+}
+
+public bool RecoverySpec(Nat phase, bool present, bool branch)
+{
+    let code = RecoveryCode(phase, present, branch);
+    if (phase == 1)
+    {
+        return (present && branch && code == 3) || (present && !branch && code == 2) ||
+               (!present && code == 4);
+    }
+    else
+    {
+        if (phase == 2)
+        {
+            return (present && branch && code == 3) || (present && !branch && code == 2) ||
+                   (!present && branch && code == 1) || (!present && !branch && code == 0);
+        }
+        else
+        {
+            if (phase == 3)
+            {
+                return (present && code == 5) || (!present && branch && code == 1) ||
+                       (!present && !branch && code == 0);
+            }
+            else
+            {
+                if (phase == 4)
+                {
+                    return (present && code == 5) || (!present && branch && code == 6) ||
+                           (!present && !branch && code == 0);
+                }
+                else { return code == 7; }
+            }
+        }
+    }
+}
+
+public bool RemovePermission(Nat phase, bool present, bool branch)
+{
+    let code = RecoveryCode(phase, present, branch);
+    return (code == 2 || code == 3) == (present && phase >= 1 && phase <= 2);
+}
+
+public bool PrunePermission(Nat phase, bool present, bool branch)
+{
+    let code = RecoveryCode(phase, present, branch);
+    return (code == 1 || code == 3) ==
+           (branch && ((present && phase >= 1 && phase <= 2) ||
+                       (!present && phase >= 2 && phase <= 3)));
+}
+
+public bool EventCodes()
+    => Merged == 1 && Joined == 2 && Validated == 3 && Recorded == 4 && Settled == 5 &&
+       Prepared == 1 && Removing == 2 && Removed == 3 && Finished == 4 &&
+       BeginRemoval == 1 && EndRemoval == 2 && Finalize == 3;
+
+public bool DispatchSpec(Nat phase, bool finish)
+{
+    let code = Dispatch(phase, finish);
+    if (phase == 1 || phase == 2 || phase == 3 || phase == 6) { return code == 1; }
+    else
+    {
+        if (phase == 4 && finish) { return code == 2; }
+        else
+        {
+            if (phase == 5 && finish) { return code == 3; }
+            else { return code == 0; }
+        }
+    }
+}
+
+public bool AdvanceSpec(Nat phase, Nat event, bool agree, bool full)
+{
+    let code = Advance(phase, event, agree, full);
+    let early = phase == 1 || phase == 2 || phase == 3 || phase == 6;
+    if (early && event == 1) { return code == 2; }
+    else
+    {
+        if (early && event == 2) { return code == 3; }
+        else
+        {
+            if (((phase == 3 && event == 3) || (phase == 4 && (event == 3 || event == 4))) && agree)
+            {
+                return code == 4;
+            }
+            else
+            {
+                if (phase == 4 && event == 5 && agree && full) { return code == 5; }
+                else { return code == 0; }
+            }
+        }
+    }
+}
+
+// FoldInvariant rules out retirement or completion after any trace
+// without a matching validation, even when the result set is full.
+public bool Early(Nat phase) => phase <= 3;
+
+public bool Unvalidated(Nat event, bool agree, bool full) => event != 3 || !agree;
+
+public bool KeepEarly(Nat phase, Nat event, bool agree, bool full)
+    => !Early(phase) || !Unvalidated(event, agree, full) ||
+       Early(Advance(phase, event, agree, full));
+
+public bool ReceiptStepSpec(Nat phase, Nat event)
+{
+    let code = AdvanceReceipt(phase, event);
+    if ((phase == 1 || phase == 2) && event == 1) { return code == 2; }
+    else
+    {
+        if (phase == 2 && event == 2) { return code == 3; }
+        else
+        {
+            if (phase >= 2 && phase <= 4 && event == 3) { return code == 4; }
+            else { return code == 0; }
+        }
+    }
+}
+
+public bool WidthSpec(bool oid, Nat n)
+{
+    if (oid) { return NameWidth(oid, n) == (n == 40 || n == 64); }
+    else { return NameWidth(oid, n) == (n >= 1 && n <= 80); }
+}
+
+public bool CharacterSpec(bool oid, bool edge, Nat c)
+    => NameChar(oid, edge, c) ==
+       ((c >= 48 && c <= 57) || (c >= 97 && c <= 102) ||
+        (!oid && ((c >= 103 && c <= 122) || (!edge && c == 45))));
+
+// All header fields can be malformed at once. Only the first failing
+// check may supply a diagnostic and only a valid header may proceed.
+public bool HeaderSpec(bool version, bool checkout, bool batch, bool supplied,
+                       bool matches, bool delegated, bool base, bool mainBranch)
+{
+    let code = HeaderCode(version, checkout, batch, supplied, matches, delegated, base, mainBranch);
+    let location = version && checkout && batch;
+    let policy = location && (!supplied || matches) && (supplied || delegated);
+    return (code == 1) == !version &&
+           (code == 2) == (version && !(checkout && batch)) &&
+           (code == 3) == (location && !policy) &&
+           (code == 4) == (policy && !base) &&
+           (code == 5) == (policy && base && !mainBranch) &&
+           (code == 0) == (policy && base && mainBranch);
 }

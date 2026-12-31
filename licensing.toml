@@ -15,7 +15,6 @@ mirror = "LICENSE"
 ".hf" = ["// {}"]
 ".py" = ["# {}"]
 ".toml" = ["# {}"]
-".v" = ["(* {} *)"]
 
 [exempt]
 "LICENSE" = "Keep the distributed license identical to the text in LICENSES."
