@@ -230,4 +230,44 @@ Theorem receipt_step_spec : forall phase event,
     end.
 Proof. intros [|[|[|[|[|n]]]]] [|[|[|[|m]]]]; reflexivity. Qed.
 
+Theorem ignore_spec : forall source inside same below negated,
+  f_AllowIgnore source inside same below negated = true <->
+  source = true /\ inside = true /\ same = false /\ below = true /\ negated = false.
+Proof.
+  destruct source, inside, same, below, negated; cbn; intuition discriminate.
+Qed.
+
+Theorem reserved_spec : forall workers output top journal,
+  f_ReservedPath workers output top journal = true <->
+  workers = true \/ (output = true /\ top = true) \/ (output = true /\ journal = true).
+Proof.
+  destruct workers, output, top, journal; cbn; intuition discriminate.
+Qed.
+
+Theorem incoming_spec : forall merged based single,
+  f_IncomingCode merged based single =
+    if merged then 0 else if andb single (negb based) then 2 else 1.
+Proof. destruct merged, based, single; reflexivity. Qed.
+
+Theorem checkout_spec : forall local stable expected base exact,
+  f_CheckoutCode local stable expected base exact =
+    if local then
+      if stable then
+        if expected then
+          if base then 0 else if exact then 5 else 4
+        else 3
+      else 2
+    else 1.
+Proof. destruct local, stable, expected, base, exact; reflexivity. Qed.
+
+Theorem checkout_permission : forall local stable expected base exact ancestor,
+  let code := f_CheckoutCode local stable expected base exact in
+  code = 0 \/ (code = 4 /\ ancestor = true) <->
+  local = true /\ stable = true /\ expected = true /\
+  (base = true \/ (exact = false /\ ancestor = true)).
+Proof.
+  intros local stable expected base exact ancestor. rewrite checkout_spec.
+  destruct local, stable, expected, base, exact, ancestor; cbn; intuition discriminate.
+Qed.
+
 End JournalProof.

@@ -78,14 +78,22 @@ def table(source: bytes) -> bytes:
         ("EDIT", "CanEdit", 3),
         ("INSPECT", "InspectHead", 3),
         ("REUSE", "CanReuse", 5),
+        ("IGNORE", "AllowIgnore", 5),
+        ("RESERVED", "ReservedPath", 4),
     ):
         row = "".join(
             decision(f"{function}({', '.join(inputs)})") for inputs in product(flags, repeat=arity)
         )
         lines.append(f'{name} = "{row}"')
-    for name, function, limit in (("PREFIX", "PrefixCode", 2), ("BRANCH", "BranchCode", 4)):
+    for name, function, arity, limit in (
+        ("PREFIX", "PrefixCode", 4, 2),
+        ("BRANCH", "BranchCode", 4, 4),
+        ("INCOMING", "IncomingCode", 3, 2),
+        ("CHECKOUT", "CheckoutCode", 5, 5),
+    ):
         row = "".join(
-            code(f"{function}({', '.join(inputs)})", limit) for inputs in product(flags, repeat=4)
+            code(f"{function}({', '.join(inputs)})", limit)
+            for inputs in product(flags, repeat=arity)
         )
         lines.append(f'{name} = "{row}"')
     lines.extend(["# Column order is checkout presence, branch presence.", "RECOVERY = {"])

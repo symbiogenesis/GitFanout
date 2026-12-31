@@ -265,6 +265,81 @@ class InstalledJournalTests(unittest.TestCase):
             with self.assertRaisesRegex(manager.FanoutError, "supplied together"):
                 manager._check_edits(paths, message)
 
+    def test_checkout_decisions_preserve_probe_order_and_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            admin = root / "admin"
+            admin.mkdir()
+            (admin / "gitdir").write_text(str(root / ".git"), encoding="utf-8")
+            base = "a" * 40
+            for flags in product((False, True), repeat=5):
+                local, stable, expected, equal, exact = flags
+                head = base if equal else "b" * 40
+                branch = "topic" if expected else "other"
+                ref = ("refs/heads/" if local else "refs/tags/") + branch
+                record = worktree.Worktree(str(root), head if stable else "c" * 40, branch)
+                failure = None
+                if not local:
+                    failure = "not a local branch"
+                elif not stable:
+                    failure = "HEAD or branch changed"
+                elif not expected:
+                    failure = "expected branch"
+                elif exact and not equal:
+                    failure = "expected exact base"
+                with (
+                    self.subTest(flags=flags),
+                    patch.object(
+                        worktree, "_commit_and_paths", return_value=(head, (root, root, admin))
+                    ),
+                    patch.object(worktree, "_git", return_value=ref.encode()) as git,
+                ):
+                    if failure is None:
+                        summary, _ = worktree._verify_checkout(
+                            record, "topic", base, root, exact=exact
+                        )
+                        self.assertEqual(summary["exact_base"], equal)
+                    else:
+                        with self.assertRaisesRegex(worktree.WorktreeError, failure):
+                            worktree._verify_checkout(record, "topic", base, root, exact=exact)
+                    probe = local and stable and expected and not equal
+                    self.assertEqual(git.call_count, 1 + probe)
+                    if probe:
+                        git.assert_called_with(root, "merge-base", "--is-ancestor", base, head)
+
+    def test_ignore_and_incoming_comparisons_cover_each_row(self) -> None:
+        for facts in product((False, True), repeat=5):
+            self.assertEqual(
+                worktree._code(_journal.IGNORE, *facts) == "1",
+                facts == (True, True, False, True, False),
+            )
+        for merged, based, single in product((False, True), repeat=3):
+            expected = "0" if merged else "2" if single and not based else "1"
+            self.assertEqual(worktree._code(_journal.INCOMING, merged, based, single), expected)
+        for workers, output, top, journal in product((False, True), repeat=4):
+            code = worktree._code(_journal.RESERVED, workers, output, top, journal)
+            self.assertEqual(code == "1", workers or (output and top) or (output and journal))
+
+    def test_reserved_path_matching_stops_at_component_boundaries(self) -> None:
+        tip = "a" * 40
+        base = "b" * 40
+        for path, protected in (
+            ("Out/FANOUT/batch/state.json", True),
+            ("out/fanout", True),
+            (".WORKTREES", True),
+            (".worktrees/worker/file", True),
+            ("OUT", True),
+            ("output", False),
+            ("out/fanout-old/notes", False),
+            ("foo/out/fanout", False),
+            (".worktrees.tmp/worker", False),
+            ("out/other/fanout", False),
+        ):
+            raw = f"{tip}\0{path}\0".encode()
+            with self.subTest(path=path), patch.object(worktree, "_git", return_value=raw):
+                changes = manager._reserved_changes(replay.ROOT, base, {tip})
+                self.assertEqual(changes, {tip: path} if protected else {})
+
     def test_batch_steps_refuse_unvalidated_or_incomplete_closure(self) -> None:
         class Project(manager.Manager[manager.Batch]):
             legacy_statuses = frozenset({"published"})

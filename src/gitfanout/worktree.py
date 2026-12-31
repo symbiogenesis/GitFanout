@@ -351,6 +351,14 @@ def _branch(root: Path, branch: str) -> None:
             raise WorktreeError(f"branch contains a Windows-reserved component: {part}")
 
 
+def _code(row: str, *facts: bool) -> str:
+    """Read one HoldFast decision in declaration order."""
+    index = 0
+    for fact in facts:
+        index = (index << 1) + fact
+    return row[index]
+
+
 def _checkout_ignored(root: Path, relative: str) -> bool:
     return relative in _ignored_directories(root, [relative])
 
@@ -375,13 +383,15 @@ def _ignored_directories(root: Path, relatives: list[str]) -> set[str]:
         source = (root / os.fsdecode(raw_source)).resolve()
         relative = os.fsdecode(raw_target).removesuffix("/")
         target = root / relative
-        if (
-            source.name == ".gitignore"
-            and source.is_relative_to(root)
-            and target != source.parent
-            and target.is_relative_to(source.parent)
-            and not pattern.startswith(b"!")
-        ):
+        code = _code(
+            _journal.IGNORE,
+            source.name == ".gitignore",
+            source.is_relative_to(root),
+            target == source.parent,
+            target.is_relative_to(source.parent),
+            pattern.startswith(b"!"),
+        )
+        if code == "1":
             matches.add(relative)
     return matches
 
@@ -475,17 +485,27 @@ def _verify_checkout(
         )
     # A tag may share a branch name. Git's --short would then include a heads/ prefix.
     ref = _git(path, "symbolic-ref", "--quiet", "HEAD", allowed=(0, 1)).decode("utf-8").strip()
-    if ref and not ref.startswith("refs/heads/"):
-        raise WorktreeError(f"HEAD is not a local branch: {ref}")
     actual_branch = ref.removeprefix("refs/heads/") or None
-    if record.head != head or record.branch != actual_branch:
+    code = _code(
+        _journal.CHECKOUT,
+        not ref or ref.startswith("refs/heads/"),
+        record.head == head and record.branch == actual_branch,
+        branch is None or actual_branch == branch,
+        head == expected,
+        exact,
+    )
+    if code == "1":
+        raise WorktreeError(f"HEAD is not a local branch: {ref}")
+    if code == "2":
         raise WorktreeError(f"worktree HEAD or branch changed during verification: {path}")
-    if branch is not None and actual_branch != branch:
+    if code == "3":
         raise WorktreeError(f"expected branch {branch}, found {actual_branch or 'detached HEAD'}")
-    if head != expected:
+    if code in ("4", "5"):
         _git(path, "merge-base", "--is-ancestor", expected, head)
-    if exact and head != expected:
-        raise WorktreeError(f"expected exact base {expected}, found HEAD {head}")
+        if code == "5":
+            raise WorktreeError(f"expected exact base {expected}, found HEAD {head}")
+    elif code != "0":
+        raise WorktreeError("invalid checkout decision")
     lane, lane_root = _hooks.lane_fields(path)
     return (
         {

@@ -169,6 +169,14 @@ constants only. It ships in the standard Python package and in the same
 verified source cache as the manager. Reading a journal needs no compiler,
 additional process, network request or native extension.
 
+[Worktree verification](src/gitfanout/worktree.py) projects Git's ref and
+registration, the requested branch and the base commit into HoldFast.
+The decision selects the first identity error or an ancestry probe. Even
+an exact-base request checks ancestry before reporting a different tip.
+HoldFast also selects effective ignore matches, identifies protected
+storage paths and determines when a divergent worker needs a second
+comparison against its fork. The host resolves paths and runs Git.
+
 When creating lanes, [worktree planning](src/gitfanout/worktree.py) builds a
 prefix tree of case-folded branch components, including unborn branches.
 The portable host stores the tree and applies the HoldFast transition at each slash
@@ -273,8 +281,8 @@ python3 -B scripts/check_holdfast.py --holdfast-root HOLDFAST --qualify
 This command regenerates the data in memory and rejects any byte difference.
 It compares every installed cell with compiled HoldFast, including resume,
 edit pairing, delegated revision checks, historical phases, branch
-namespace transitions, ancestry checks, batch and receipt transitions and
-receipt recovery.
+namespace transitions, checkout identity, ignore matches, merge path
+protection, ancestry checks, batch and receipt transitions and recovery.
 It also requires the proof audit and the
 [native replay](#run-the-journal-decisions-natively). It prints SHA-256
 digests of the original source, the represented HoldFast source and the
@@ -293,9 +301,10 @@ verdicts independently of both the Python reader and the HoldFast rules.
 - Two temporary variants each drop one revision guard. Each must compile
   and accept a case the original rejects in both the evaluator and the
   native driver. Separate variants must expose a missing descendant
-  check, a changed branch tip, a recreated worktree, premature completion
-  and a skipped removal receipt. The check also rejects oversized arguments,
-  changed receipt hashes and shortened, extended or altered replies.
+  check, a changed branch tip, a recreated worktree, premature completion,
+  a skipped removal receipt, a negated ignore match and an exact-base
+  mismatch. The check also rejects oversized arguments, changed receipt
+  hashes and shortened, extended or altered replies.
 
 Qualification covers these decision classes and controls. It cannot establish
 correct translation or native execution for every possible input, or
@@ -353,6 +362,10 @@ edit theorems characterize every combination of the supplied flags.
 - Given distinct worker paths and an accurate test for result-key membership,
   acceptance at completion implies that workers and result keys have exactly
   the same members.
+
+The checkout proofs identify the conditions for accepting a registration,
+including the ancestry result, and characterize ignore matches, storage
+paths and decisions to compare against a fork.
 
 The transition proofs characterize each dispatch and durable update. For
 any sequence of batch events starting in an early phase, reaching retirement
